@@ -1,11 +1,12 @@
 //! Ties it together: the windows, the once-a-second tick, asking Torn, and what each menu row does.
-use crate::{bars, gfx::Gfx, icons::{self, Icons}, menu::{Cmd, Menu}, settings::{self, Cfg, ITEMS, Monitors, Place, REFRESH, Store}, theme::{self, Theme}, torn::{self, Status}, view::{self, Cell, Level}, widget::{Up, Widget}};
+use crate::{bars, gfx::Gfx, icons::{self, Icons}, menu::{Cmd, Menu}, settings::{self, Cfg, ITEMS, Monitors, Place, REFRESH, Store}, theme::{self, Theme}, torn::{self, Status}, view::{self, Cell, Level}, widget::{Glance, Up, Widget}};
 use std::{sync::{Mutex, atomic::{AtomicIsize, Ordering::Relaxed}}, cell::RefCell, time::{Duration, Instant}};
 use windows::{Win32::{Foundation::*, System::{DataExchange::*, LibraryLoader::GetModuleHandleW, Memory::*, Threading::*}, UI::{Controls::WM_MOUSELEAVE, Input::KeyboardAndMouse::*, Shell::ShellExecuteW, WindowsAndMessaging::*}}, core::*};
 
 const WM_ANSWER: u32 = WM_APP + 1;
 const WM_ICONS: u32 = WM_APP + 2;
 const TICK: usize = 1;
+const GLANCE: usize = 2; // a quick look at the bar and the neighbour, which move with short animations
 const HELP: &str = "https://github.com/dszarek04/torn-bar#readme";
 
 pub struct App {
@@ -15,7 +16,7 @@ pub struct App {
     store: Store, main: HWND, status: Option<(Status, Instant)>, problem: Option<String>, asking: bool, asked: Option<Instant>,
 }
 
-struct All { app: App, widgets: Vec<Widget>, menu: Menu }
+struct All { app: App, widgets: Vec<Widget>, menu: Menu, quick: u8 }
 
 thread_local!(static ALL: RefCell<Option<All>> = const { RefCell::new(None) });
 static MAIN: AtomicIsize = AtomicIsize::new(0);
@@ -138,6 +139,16 @@ fn window(class: PCWSTR, title: PCWSTR, active: bool) -> Result<HWND> {
     unsafe { CreateWindowExW(ex, class, title, WS_POPUP, 0, 0, 1, 1, None, None, Some(GetModuleHandleW(None)?.into()), None) }
 }
 
+/// Looks where the bars and the neighbours are. Slowly while all is still; as fast as Windows lets a timer go while
+/// something moves and a little after, so that a widget stays on a bar that slides.
+fn glance(all: &mut All) {
+    let found: Vec<Glance> = all.widgets.iter_mut().map(|w| w.glance(&all.app)).collect();
+    if found.contains(&Glance::Stale) { paint(all) }
+    let was = all.quick;
+    all.quick = if found.iter().any(|g| *g != Glance::Still) { 40 } else { was.saturating_sub(1) };
+    if (was > 0) != (all.quick > 0) { unsafe { SetTimer(Some(all.app.main), GLANCE, if all.quick > 0 { 10 } else { 40 }, None); } }
+}
+
 /// Draws every widget, and the menu when it is open.
 fn paint(all: &mut All) {
     let cells = all.app.cells();
@@ -177,6 +188,7 @@ fn handle(all: &mut All, h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LR
     let track = || unsafe { let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 }); };
     if h == all.app.main {
         match msg {
+            WM_TIMER if wp.0 == GLANCE => glance(all),
             WM_TIMER => tick(all),
             WM_ANSWER => { all.app.answer(); paint(all) }
             WM_ICONS => { all.app.icons = Icons::load(&all.app.gfx); paint(all) }
@@ -245,12 +257,13 @@ pub fn run() -> Result<()> {
         let icon_font = gfx.font(&["Segoe Fluent Icons".into(), "Segoe MDL2 Assets".into()]);
         let mut app = App { cfg: store.cfg(), theme: Theme::default(), font: String::new(), icon_font, icons: Icons::load(&gfx), said: String::new(), gfx, store, main, status: None, problem: None, asking: false, asked: None };
         app.look();
-        let mut all = All { app, widgets: vec![], menu: Menu::new(window(class, w!("Torn Bar menu"), true)?) };
+        let mut all = All { app, widgets: vec![], menu: Menu::new(window(class, w!("Torn Bar menu"), true)?), quick: 0 };
         tick(&mut all);
         ALL.set(Some(all));
         // Torn's pictures, the first time
         std::thread::spawn(|| if icons::download_missing() { tell(WM_ICONS) });
         SetTimer(Some(main), TICK, 1000, None);
+        SetTimer(Some(main), GLANCE, 40, None);
         let mut msg = MSG::default();
         loop {
             if MsgWaitForMultipleObjects(Some(&[close]), false, INFINITE, QS_ALLINPUT).0 == 0 { break }

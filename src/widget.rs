@@ -1,5 +1,6 @@
 //! One widget per bar: where it sits, what it draws, and the mouse on it.
 use crate::{app::App, bars, gfx::{Canvas, Label, rect}, settings::Place, theme::{BAD, GOOD, Rgb, STEPS, WARN}, view::{Cell, Level}};
+use std::time::Instant;
 use windows::Win32::{Foundation::*, UI::WindowsAndMessaging::*};
 
 const PAD: f32 = 8.0;
@@ -29,6 +30,20 @@ pub fn beside(neighbour: (i32, i32), showing: bool, w: i32, gap: i32) -> i32 {
     if showing { neighbour.0 - gap - w } else { neighbour.1 - w }
 }
 
+/// How far a widget goes in `dt` seconds towards a place `gap` pixels away: fast at first, slower as it arrives, and
+/// never less than a pixel, so that it gets there.
+pub fn glide(gap: i32, dt: f32) -> i32 {
+    let d = (gap as f32 * (1.0 - (-dt.clamp(0.0, 0.05) / 0.07).exp())).round() as i32;
+    if d == 0 { gap.signum() } else { d }
+}
+
+/// Where a widget on its way starts from when its place changes from `old` to `new` (left and right edges) while its
+/// left edge is at `x`. A widget whose right end stays keeps that end still when it grows or shrinks; any other goes
+/// on from where it is.
+pub fn carry_on(x: i32, old: (i32, i32), new: (i32, i32)) -> i32 {
+    if new.1 == old.1 { x + new.0 - old.0 } else { x }
+}
+
 pub fn level_color(level: Level, accent: Rgb, colors: bool) -> Rgb {
     match level { Level::Good if colors => GOOD, Level::Warn if colors => WARN, Level::Bad if colors => BAD, Level::Step(i) if colors => STEPS[(i as usize).min(4)], _ => accent }
 }
@@ -37,14 +52,19 @@ struct Drag { cursor: i32, left: i32, moved: bool }
 
 pub enum Up { Click, Dropped(Place), Nothing }
 
-pub struct Widget { pub hwnd: HWND, pub bar: usize, canvas: Option<Canvas>, pub hover: bool, shown: bool, drag: Option<Drag>, pub rect: RECT, scale: f32, span: (i32, i32) }
+/// What a quick look between two pictures found: nothing new, the widget went along with its bar, or it needs a new
+/// picture.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Glance { Still, Moved, Stale }
+
+pub struct Widget { pub hwnd: HWND, pub bar: usize, canvas: Option<Canvas>, pub hover: bool, shown: bool, drag: Option<Drag>, pub rect: RECT, scale: f32, span: (i32, i32), on: RECT, seen: Option<bars::Neighbour>, goal: i32, at: Instant }
 
 /// A cell measured: its texts and how wide it is.
 struct Laid { title: Option<Label>, caption: Option<Label>, icon: Option<(u32, bool)>, w: f32 }
 
 impl Widget {
     pub fn new(bar: usize, hwnd: HWND) -> Widget {
-        Widget { hwnd, bar, canvas: None, hover: false, shown: false, drag: None, rect: RECT::default(), scale: 1.0, span: (0, 0) }
+        Widget { hwnd, bar, canvas: None, hover: false, shown: false, drag: None, rect: RECT::default(), scale: 1.0, span: (0, 0), on: RECT::default(), seen: None, goal: 0, at: Instant::now() }
     }
 
     fn hide(&mut self) {
@@ -52,7 +72,37 @@ impl Widget {
         (self.hover, self.drag) = (false, None);
     }
 
-    /// Measures, draws and places the widget; hides it when its bar is gone, hidden or under a full screen program.
+    /// The neighbour to sit next to, when the user wants that.
+    fn look(&self, a: &App, bar: RECT) -> Option<bars::Neighbour> {
+        if a.cfg.follow { bars::neighbour(bar, self.seen.map(|n| n.left)) } else { None }
+    }
+
+    /// The next step along the bar towards the widget's place, in pixels.
+    fn step(&mut self) -> i32 {
+        let dt = std::mem::replace(&mut self.at, Instant::now()).elapsed().as_secs_f32();
+        glide(self.goal - self.rect.left, dt)
+    }
+
+    /// Keeps the widget on its bar between two pictures. The bar slides off the screen for a full screen program and
+    /// back: the widget rides along, leaves with it and comes back with it. Stale when that takes a new picture: the
+    /// bar is back, changed its size, or the neighbour moved, grew, shrank, came or left.
+    pub fn glance(&mut self, a: &App) -> Glance {
+        let Some(bar) = bars::get(self.bar).filter(|b| b.usable && a.on_bar(self.bar)) else {
+            return if self.shown { self.hide(); Glance::Moved } else { Glance::Still };
+        };
+        if !self.shown { return Glance::Stale }
+        if self.drag.is_some() { return Glance::Still }
+        if bar.home && self.look(a, bar.rect) != self.seen { return Glance::Stale }
+        let (was, now) = (self.on, bar.rect);
+        if now.left != was.left || now.right != was.right || now.bottom - now.top != was.bottom - was.top || bar.scale != self.scale { return Glance::Stale }
+        let (dx, dy) = (self.step(), now.top - was.top);
+        if (dx, dy) == (0, 0) { return Glance::Still }
+        (self.rect, self.on) = (RECT { left: self.rect.left + dx, top: self.rect.top + dy, right: self.rect.right + dx, bottom: self.rect.bottom + dy }, now);
+        bars::move_to(self.hwnd, self.rect.left, self.rect.top);
+        Glance::Moved
+    }
+
+    /// Measures, draws and places the widget; hides it when its bar is gone, hidden or slid off the screen.
     pub fn update(&mut self, a: &App, cells: &[Cell], open: bool) {
         let Some(bar) = bars::get(self.bar).filter(|b| b.usable && a.on_bar(self.bar)) else { return self.hide() };
         let (scale, h) = (bar.scale, (bar.rect.bottom - bar.rect.top) as f32 / bar.scale);
@@ -125,17 +175,25 @@ impl Widget {
         });
 
         let span = (bar.rect.left, bar.rect.right);
-        let follow = if cfg.follow { bars::neighbour(bar.rect) } else { None };
-        let left = match (&self.drag, follow) {
+        // a bar on its way out or in is not where the neighbour sits: the widget keeps its place along it
+        let follow = if bar.home { self.look(a, bar.rect) } else { self.seen };
+        let goal = match (&self.drag, follow) {
             (Some(d), _) if d.moved => self.rect.left.min(span.1 - w).max(span.0),
-            (_, Some((n, showing))) => beside((n.left, n.right), showing, w, (6.0 * scale) as i32).min(span.1 - w).max(span.0),
+            (_, Some(n)) => beside((n.left, n.right), n.showing, w, (6.0 * scale) as i32).min(span.1 - w).max(span.0),
             _ => left_edge(span, w, scale, a.place(self.bar)),
         };
+        // a widget that has to go somewhere else along the bar glides there; a new one, or one on another bar, is there
+        let old = (self.goal, self.goal + self.rect.right - self.rect.left);
+        let glides = self.shown && span == self.span && scale == self.scale;
+        self.goal = goal;
+        let dt = std::mem::replace(&mut self.at, Instant::now()).elapsed().as_secs_f32();
+        let left = if glides { let x = carry_on(self.rect.left, old, (goal, goal + w)); x + glide(goal - x, dt) } else { goal };
         let top = bar.rect.top;
-        (self.rect, self.scale, self.span) = (RECT { left, top, right: left + w, bottom: top + hp }, scale, span);
+        (self.rect, self.scale, self.span, self.on, self.seen) = (RECT { left, top, right: left + w, bottom: top + hp }, scale, span, bar.rect, follow);
         canvas.show(self.hwnd, left, top);
         if !std::mem::replace(&mut self.shown, true) { unsafe { let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE); } }
-        bars::keep_above(self.hwnd);
+        // not over a full screen program: a window raised there knocks a game out of full screen
+        if !bar.covered { bars::keep_above(self.hwnd, follow.filter(|n| n.showing).map(|n| n.hwnd)) }
     }
 
     pub fn scale(&self) -> f32 { self.scale }
@@ -183,6 +241,20 @@ mod tests {
         for (x, scale) in [(0, 1.0), (640, 1.25), (1333, 1.5), (1600, 2.0)] {
             assert!((left_edge((0, 2000), 400, scale, Some(place_for((0, 2000), x, 400, scale))) - x).abs() <= 1, "{x} at {scale}");
         }
+    }
+
+    #[test]
+    fn a_widget_glides_to_its_place() {
+        assert_eq!(glide(0, 0.016), 0);
+        assert!((15..=25).contains(&glide(100, 0.016)), "a part of the way");
+        assert_eq!((glide(1, 0.016), glide(-1, 0.016)), (1, -1), "the last pixel too");
+        assert!(glide(100, 5.0) < 100, "no jump after a pause");
+        let (mut x, mut steps) = (0, 0);
+        while x != 300 { x += glide(300 - x, 0.016); steps += 1 }
+        assert!(steps < 40, "{steps}");
+        assert_eq!(carry_on(500, (500, 900), (450, 900)), 450, "grown, its right end stayed");
+        assert_eq!(carry_on(520, (500, 900), (450, 900)), 470, "the same on its way");
+        assert_eq!(carry_on(500, (500, 900), (300, 700)), 500, "moved: goes on from where it is");
     }
 
     #[test]
