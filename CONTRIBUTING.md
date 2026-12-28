@@ -6,7 +6,7 @@ Thanks for helping. Bug reports and ideas go to [Issues](https://github.com/dsza
 
 - `main` is protected: nobody pushes to it directly. Fork the repository, make a branch, open a pull request.
 - Every pull request runs **CI** on Windows: the linter (warnings are errors), the tests and a release build. It must be green before the pull request can be merged.
-- A maintainer reviews and merges. Releases are made by the maintainer by pushing a `v*` tag; the zip is built by GitHub, never uploaded by hand.
+- A maintainer reviews and merges. Releases are made by the maintainer by pushing a `v*` tag; the zip and the `torn-bar.exe` that open widgets update themselves to are built by GitHub, never uploaded by hand.
 
 ## Build and try it
 
@@ -25,7 +25,8 @@ target\debug\torn-bar.exe --close
 
 | File | What |
 |---|---|
-| `src/torn.rs` | the one request to the Torn API and its answer as numbers |
+| `src/torn.rs` | the one request to the Torn API and its answer as numbers; fetching a text or a file |
+| `src/update.rs` | finding a newer release on GitHub and swapping it in |
 | `src/view.rs` | what is shown for a status: texts, colours, lines (no Windows calls, all tested) |
 | `src/settings.rs` | `settings.ini` and the settings as the widget uses them |
 | `src/theme.rs` | the WinRust bar's colours, font and corners |

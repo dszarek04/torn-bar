@@ -26,4 +26,5 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create $env:GITHUB_REF_NAME Torn-Bar.zip --title "Torn Bar $env:GITHUB_REF_NAME" --generate-notes
+        # the bare program is what open widgets update themselves to (src/update.rs)
+        run: gh release create $env:GITHUB_REF_NAME Torn-Bar.zip target/release/torn-bar.exe --title "Torn Bar $env:GITHUB_REF_NAME" --generate-notes

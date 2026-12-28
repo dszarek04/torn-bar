@@ -28,8 +28,10 @@ pub const REFRESH: [u64; 4] = [15, 30, 60, 120];
 /// The settings as the widget uses them.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Cfg {
-    pub key: String, pub glass: bool, pub compact: bool, pub colors: bool, pub full_is_red: bool, pub captions: bool, pub icons: bool, pub follow: bool,
+    pub key: String, pub glass: bool, pub compact: bool, pub colors: bool, pub full_is_red: bool, pub captions: bool, pub icons: bool, pub logo: bool, pub follow: bool, pub update: bool,
     pub show: [bool; 8], pub refresh: u64, pub monitors: Monitors, pub click_url: String,
+    /// the longest the booster cooldown can get, in hours
+    pub booster_max: i64,
 }
 
 impl Cfg {
@@ -99,6 +101,9 @@ fn cfg<'a>(get: impl Fn(&str) -> Option<&'a str>) -> Cfg {
         full_is_red: get("full") == Some("red"),
         captions: flag("captions", true),
         icons: flag("icons", true),
+        logo: flag("logo", true),
+        update: flag("update", true),
+        booster_max: get("booster_max").and_then(|v| v.parse().ok()).map_or(24, |v: i64| v.clamp(1, 999)),
         follow: flag("follow", false),
         show: ITEMS.map(|(_, name, _, on)| flag(&format!("show_{name}"), on)),
         refresh: get("refresh").and_then(|v| v.parse().ok()).map_or(30, |v: u64| v.clamp(10, 3600)),
@@ -130,11 +135,13 @@ mod tests {
     fn defaults_and_values() {
         let c = cfg(|_| None);
         assert_eq!((c.glass, c.compact, c.colors, c.captions, c.refresh, c.monitors), (false, false, true, true, 30, Monitors::All));
+        assert_eq!((c.logo, c.update, c.booster_max), (true, true, 24));
         assert_eq!(c.show, [true, true, false, false, true, true, false, true]);
         assert_eq!(c.click_url, crate::torn::HOME);
-        let all = parse("# a comment\r\nstyle = glass\nshow_happy=yes\nshow_energy=no\nrefresh=5\nclick_url=calc.exe\nfull=red\n");
+        let all = parse("# a comment\r\nstyle = glass\nshow_happy=yes\nshow_energy=no\nrefresh=5\nclick_url=calc.exe\nfull=red\nlogo=no\nupdate=no\nbooster_max=0\n");
         let c = cfg(|k| all.iter().find(|p| p.0 == k).map(|p| p.1.as_str()));
-        assert!(c.glass && c.full_is_red && c.shows(Item::Happy) && !c.shows(Item::Energy));
+        assert!(c.glass && c.full_is_red && c.shows(Item::Happy) && !c.shows(Item::Energy) && !c.logo && !c.update);
+        assert_eq!(c.booster_max, 1);
         assert_eq!((c.refresh, c.click_url.as_str()), (10, crate::torn::HOME), "too fast is slowed down, only https opens");
     }
 

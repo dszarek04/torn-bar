@@ -46,18 +46,28 @@ pub fn parse(text: &str) -> Result<Status, String> {
     Ok(Status { energy: bar("energy"), nerve: bar("nerve"), happy: bar("happy"), life: bar("life"), drug: cool("drug"), booster: cool("booster"), medical: cool("medical"), travel })
 }
 
+/// The text at an address, never from or into a cache. Blocks: call it on a worker thread.
+pub fn get(url: &str) -> windows::core::Result<String> {
+    use windows::{Foundation::Uri, Web::Http::{Filters::*, HttpClient}, core::HSTRING};
+    let filter = HttpBaseProtocolFilter::new()?;
+    let cache = filter.CacheControl()?;
+    cache.SetReadBehavior(HttpCacheReadBehavior::NoCache)?;
+    cache.SetWriteBehavior(HttpCacheWriteBehavior::NoCache)?;
+    let client = HttpClient::Create(&filter)?;
+    // GitHub answers only a program that says its name
+    client.DefaultRequestHeaders()?.UserAgent()?.TryParseAdd(&HSTRING::from(concat!("TornBar/", env!("CARGO_PKG_VERSION"))))?;
+    Ok(client.GetStringAsync(&Uri::CreateUri(&HSTRING::from(url))?)?.join()?.to_string_lossy())
+}
+
+/// Downloads a file. Blocks. True when it arrived whole, as far as Windows can tell.
+pub fn save(url: &str, to: &std::path::Path) -> bool {
+    use windows::{Win32::System::Com::Urlmon::URLDownloadToFileW, core::HSTRING};
+    unsafe { URLDownloadToFileW(None, &HSTRING::from(url), &HSTRING::from(to.as_os_str()), 0, None) }.is_ok()
+}
+
 /// Asks Torn. Blocks: call it on a worker thread. The key goes only to api.torn.com, over HTTPS, and is never cached.
 pub fn fetch(key: &str) -> Result<Status, String> {
-    use windows::{Foundation::Uri, Web::Http::{Filters::*, HttpClient}, core::HSTRING};
-    let ask = || -> windows::core::Result<String> {
-        let filter = HttpBaseProtocolFilter::new()?;
-        let cache = filter.CacheControl()?;
-        cache.SetReadBehavior(HttpCacheReadBehavior::NoCache)?;
-        cache.SetWriteBehavior(HttpCacheWriteBehavior::NoCache)?;
-        let client = HttpClient::Create(&filter)?;
-        Ok(client.GetStringAsync(&Uri::CreateUri(&HSTRING::from(url(key)))?)?.join()?.to_string_lossy())
-    };
-    parse(&ask().map_err(|_| "Offline".to_string())?)
+    parse(&get(&url(key)).map_err(|_| "Offline".to_string())?)
 }
 
 /// 5025 -> "1h23m", 754 -> "12m", 42 -> "42s".

@@ -1,10 +1,11 @@
 //! Ties it together: the windows, the once-a-second tick, asking Torn, and what each menu row does.
-use crate::{bars, gfx::Gfx, icons::{self, Icons}, menu::{Cmd, Menu}, settings::{self, Cfg, ITEMS, Monitors, Place, REFRESH, Store}, theme::{self, Theme}, torn::{self, Status}, view::{self, Cell, Level}, widget::{Glance, Up, Widget}};
+use crate::{bars, update, gfx::Gfx, icons::{self, Icons}, menu::{Cmd, Menu}, settings::{self, Cfg, ITEMS, Monitors, Place, REFRESH, Store}, theme::{self, Theme}, torn::{self, Status}, view::{self, Cell, Level}, widget::{Glance, Up, Widget}};
 use std::{sync::{Mutex, atomic::{AtomicIsize, Ordering::Relaxed}}, cell::RefCell, time::{Duration, Instant}};
 use windows::{Win32::{Foundation::*, System::{DataExchange::*, LibraryLoader::GetModuleHandleW, Memory::*, Threading::*}, UI::{Controls::WM_MOUSELEAVE, Input::KeyboardAndMouse::*, Shell::ShellExecuteW, WindowsAndMessaging::*}}, core::*};
 
 const WM_ANSWER: u32 = WM_APP + 1;
 const WM_ICONS: u32 = WM_APP + 2;
+const WM_UPDATED: u32 = WM_APP + 3;
 const TICK: usize = 1;
 const GLANCE: usize = 2; // a quick look at the bar and the neighbour, which move with short animations
 const HELP: &str = "https://github.com/dszarek04/torn-bar#readme";
@@ -120,6 +121,8 @@ impl App {
             Cmd::Colors => self.flip("colors", self.cfg.colors),
             Cmd::Captions => self.flip("captions", self.cfg.captions),
             Cmd::Icons => self.flip("icons", self.cfg.icons),
+            Cmd::Logo => self.flip("logo", self.cfg.logo),
+            Cmd::Update => self.flip("update", self.cfg.update),
             Cmd::FullRed => self.set("full", Some(if self.cfg.full_is_red { "green" } else { "red" })),
             Cmd::Every => {
                 let next = REFRESH[(REFRESH.iter().position(|r| *r >= self.cfg.refresh).unwrap_or(0) + 1) % REFRESH.len()];
@@ -192,6 +195,8 @@ fn handle(all: &mut All, h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LR
             WM_TIMER => tick(all),
             WM_ANSWER => { all.app.answer(); paint(all) }
             WM_ICONS => { all.app.icons = Icons::load(&all.app.gfx); paint(all) }
+            // the new version is in place and starting: it waits for this one to leave
+            WM_UPDATED => unsafe { PostQuitMessage(0) },
             _ => return None,
         }
         return ok;
@@ -245,7 +250,7 @@ fn handle(all: &mut All, h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LR
     ok
 }
 
-pub fn run() -> Result<()> {
+pub fn run(look_for_update: bool) -> Result<()> {
     unsafe {
         let class = w!("TornBar");
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: GetModuleHandleW(None)?.into(), lpszClassName: class, hCursor: LoadCursorW(None, IDC_ARROW)?, ..Default::default() });
@@ -262,6 +267,9 @@ pub fn run() -> Result<()> {
         ALL.set(Some(all));
         // Torn's pictures, the first time
         std::thread::spawn(|| if icons::download_missing() { tell(WM_ICONS) });
+        // a newer version, once per start
+        let wanted = look_for_update && ALL.with(|c| c.borrow().as_ref().is_some_and(|all| all.app.cfg.update));
+        if wanted { std::thread::spawn(|| if update::run() { tell(WM_UPDATED) }); }
         SetTimer(Some(main), TICK, 1000, None);
         SetTimer(Some(main), GLANCE, 40, None);
         let mut msg = MSG::default();

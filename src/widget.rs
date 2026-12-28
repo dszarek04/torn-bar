@@ -91,6 +91,8 @@ impl Widget {
             return if self.shown { self.hide(); Glance::Moved } else { Glance::Still };
         };
         if !self.shown { return Glance::Stale }
+        // the bar comes in front of everything when its Start menu opens: back above it right away, not a tick later
+        if !bar.covered && bars::above(self.hwnd, bar.hwnd) { bars::keep_above(self.hwnd, bar.hwnd, self.seen.filter(|n| n.showing).map(|n| n.hwnd)) }
         if self.drag.is_some() { return Glance::Still }
         if bar.home && self.look(a, bar.rect) != self.seen { return Glance::Stale }
         let (was, now) = (self.on, bar.rect);
@@ -122,7 +124,10 @@ impl Widget {
         };
         let dots = if full { 0.0 } else { cells.len() as f32 * 10.0 };
         let content: f32 = laid.iter().map(|l| GAP + l.w).sum::<f32>() + if dots > 0.0 { 6.0 + dots } else { 0.0 };
-        let (w, hp) = (((PAD + tile + content + PAD + 2.0) * scale).ceil() as i32, bar.rect.bottom - bar.rect.top);
+        // Torn's logo in front, unless it is switched off; a widget with nothing else to show keeps it
+        let logo = cfg.logo || cells.is_empty();
+        let lead = if logo { PAD + tile } else if full { PAD + 2.0 - GAP } else { 2.0 };
+        let (w, hp) = (((lead + content + PAD + 2.0) * scale).ceil() as i32, bar.rect.bottom - bar.rect.top);
         if self.canvas.as_ref().is_none_or(|c| c.w != w || c.h != hp) { self.canvas = Canvas::new(w, hp).ok() }
         let Some(canvas) = &self.canvas else { return };
 
@@ -143,6 +148,7 @@ impl Widget {
             // Torn's site icon; a letter until it has been downloaded
             let (tx, ty) = (PAD, (h - tile) / 2.0);
             match a.icons.logo().filter(|_| cfg.icons) {
+                _ if !logo => {}
                 Some(b) => g.draw(b, rect(tx, ty, tile, tile), 1.0),
                 None => {
                     g.fill(rect(tx, ty, tile, tile), if t.square { 0.0 } else { tile / 2.0 }, t.accent, 1.0);
@@ -150,7 +156,7 @@ impl Widget {
                     if let Some(m) = &l { g.write(&l, tx + (tile - m.w) / 2.0, ty + (tile - m.h) / 2.0, WHITE, 1.0) }
                 }
             }
-            let mut x = PAD + tile;
+            let mut x = lead;
             if !full {
                 x += 6.0;
                 for c in cells { g.dot(x + 5.0, h / 2.0, 3.0, level_color(c.level, t.accent, cfg.colors), 1.0); x += 10.0 }
@@ -164,11 +170,11 @@ impl Widget {
                 let top = (h - 5.0 - th - ch) / 2.0 + if ch > 0.0 { 0.5 } else { -1.0 };
                 g.write(&l.title, tx, top, t.text, 1.0);
                 g.write(&l.caption, tx, top + th - 1.5, t.dim, 1.0);
-                // the line under the cell: how full the bar is, or the colour of a cooldown
-                if c.item.is_some() {
+                // the line under the cell: how full the bar is, how far the flight is, or the colour of the medical cooldown
+                if let Some(fill) = c.fill {
                     let line = rect(x, h - 9.0, l.w, 2.5);
                     g.fill(line, 1.25, t.text, 0.14);
-                    if c.fill > 0.0 { g.fill(rect(x, h - 9.0, (l.w * c.fill).max(2.5), 2.5), 1.25, level_color(c.level, t.accent, cfg.colors), 1.0) }
+                    if fill > 0.0 { g.fill(rect(x, h - 9.0, (l.w * fill).max(2.5), 2.5), 1.25, level_color(c.level, t.accent, cfg.colors), 1.0) }
                 }
                 x += l.w;
             }
@@ -193,7 +199,7 @@ impl Widget {
         canvas.show(self.hwnd, left, top);
         if !std::mem::replace(&mut self.shown, true) { unsafe { let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE); } }
         // not over a full screen program: a window raised there knocks a game out of full screen
-        if !bar.covered { bars::keep_above(self.hwnd, follow.filter(|n| n.showing).map(|n| n.hwnd)) }
+        if !bar.covered { bars::keep_above(self.hwnd, bar.hwnd, follow.filter(|n| n.showing).map(|n| n.hwnd)) }
     }
 
     pub fn scale(&self) -> f32 { self.scale }

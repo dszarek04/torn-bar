@@ -1,6 +1,6 @@
 [package]
 name = "torn-bar"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2024"
 authors = ["dszarek04"]
 description = "Torn City status widget for the WinRust taskbar"
@@ -17,6 +17,7 @@ features = [
     "Foundation",
     "Web_Http",
     "Web_Http_Filters",
+    "Web_Http_Headers",
     "Win32_Foundation",
     "Win32_Graphics_Direct2D",
     "Win32_Graphics_Direct2D_Common",
@@ -25,6 +26,7 @@ features = [
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Imaging",
     "Win32_Security",
+    "Win32_Security_Cryptography",
     "Win32_System_Com",
     "Win32_System_Com_Urlmon",
     "Win32_System_DataExchange",

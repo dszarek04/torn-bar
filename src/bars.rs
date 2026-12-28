@@ -5,7 +5,7 @@ use windows::{Win32::{Foundation::*, Graphics::Gdi::*, System::Threading::*, UI:
 /// of it is there; the bar slides off the edge for a full screen program and back. `covered`: such a program is in
 /// front on its monitor right now.
 #[derive(Clone, Copy)]
-pub struct Bar { pub rect: RECT, pub scale: f32, pub top: bool, pub usable: bool, pub home: bool, pub covered: bool }
+pub struct Bar { pub hwnd: HWND, pub rect: RECT, pub scale: f32, pub top: bool, pub usable: bool, pub home: bool, pub covered: bool }
 
 fn rect_of(h: HWND) -> Option<RECT> {
     let mut r = RECT::default();
@@ -46,7 +46,7 @@ pub fn get(index: usize) -> Option<Bar> {
     let home = r.top >= m.top - 2 && r.bottom <= m.bottom + 2;
     let flat = r.right - r.left > (r.bottom - r.top) * 4;
     let usable = unsafe { IsWindowVisible(hwnd).as_bool() } && flat && r.bottom > m.top && r.top < m.bottom;
-    Some(Bar { rect: r, scale, top: r.top + r.bottom < m.top + m.bottom, usable, home, covered: full_screen(mon, m) })
+    Some(Bar { hwnd, rect: r, scale, top: r.top + r.bottom < m.top + m.bottom, usable, home, covered: full_screen(mon, m) })
 }
 
 /// True while the window in front covers the whole monitor and is not the desktop or a bar: a game, a video.
@@ -100,9 +100,19 @@ fn pill_left(h: HWND, r: RECT) -> Option<i32> {
     Some(pill)
 }
 
+/// True when `top` is somewhere above `h` among the windows. Above a window that is always on top there are few.
+pub fn above(h: HWND, top: HWND) -> bool {
+    let mut w = h;
+    for _ in 0..400 {
+        match unsafe { GetWindow(w, GW_HWNDPREV) } { Ok(up) if up == top => return true, Ok(up) => w = up, Err(_) => break }
+    }
+    false
+}
+
 /// Puts the window back above the bar when the bar came in front of it. `under`: a window to stay right below, so
-/// that it is the one on top where the two meet.
-pub fn keep_above(h: HWND, under: Option<HWND>) {
+/// that it is the one on top where the two meet; not while the bar is in front of that one too.
+pub fn keep_above(h: HWND, bar: HWND, under: Option<HWND>) {
+    let under = under.filter(|n| !above(*n, bar));
     unsafe { let _ = SetWindowPos(h, Some(under.unwrap_or(HWND_TOPMOST)), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
 }
 

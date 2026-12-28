@@ -3,7 +3,7 @@ use crate::{app::App, gfx::{Canvas, rect, screen_of}, settings::{Cfg, ITEMS, Mon
 use windows::Win32::{Foundation::*, UI::WindowsAndMessaging::*};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Cmd { Open, Refresh, PasteKey, MakeKey, ForgetKey, Glass, Compact, Show(usize), Colors, FullRed, Captions, Icons, Every, Monitors, Follow, ResetPlace, Help, Quit }
+pub enum Cmd { Open, Refresh, PasteKey, MakeKey, ForgetKey, Glass, Compact, Show(usize), Colors, FullRed, Captions, Icons, Logo, Every, Monitors, Follow, ResetPlace, Update, Help, Quit }
 
 impl Cmd {
     /// Switches keep the menu open, so several can be changed in one go.
@@ -38,13 +38,14 @@ pub fn rows(cfg: &Cfg, said: &str, dragged: bool) -> Vec<Row> {
     r.push(tick("Compact (opens under the mouse)", cfg.compact, Cmd::Compact));
     r.push(tick("Captions", cfg.captions, Cmd::Captions));
     r.push(tick("Torn's icons", cfg.icons, Cmd::Icons));
+    r.push(tick("Torn's logo", cfg.logo, Cmd::Logo));
     r.push(tick("Green, yellow and red", cfg.colors, Cmd::Colors));
     r.push(pick("Full energy and nerve", if cfg.full_is_red { "Red" } else { "Green" }, Cmd::FullRed));
     r.push(pick("Refresh every", &format!("{} s", cfg.refresh), Cmd::Every));
     r.push(pick("Show on", match cfg.monitors { Monitors::All => "All monitors", Monitors::Main => "Main monitor", Monitors::Others => "Other monitors" }, Cmd::Monitors));
     r.push(tick("Sit next to View Bar Spotify", cfg.follow, Cmd::Follow));
     if dragged && !cfg.follow { r.push(item("Back to the middle of the bar", Cmd::ResetPlace)) }
-    r.extend([sep(), item("Help and source code", Cmd::Help), item("Close the widget", Cmd::Quit)]);
+    r.extend([sep(), note(concat!("Torn Bar ", env!("CARGO_PKG_VERSION"))), tick("Update automatically", cfg.update, Cmd::Update), item("Help and source code", Cmd::Help), item("Close the widget", Cmd::Quit)]);
     r
 }
 
@@ -181,6 +182,7 @@ mod tests {
         assert_eq!((find(Cmd::Glass).value.as_str(), find(Cmd::Every).value.as_str()), ("Glass", "60 s"));
         assert_eq!((find(Cmd::Show(2)).text.as_str(), find(Cmd::Show(2)).tick, find(Cmd::Show(3)).tick), ("Happy", Some(true), Some(false)));
         assert!(r.iter().any(|r| r.cmd == Some(Cmd::ForgetKey)) && r.iter().any(|r| r.cmd == Some(Cmd::ResetPlace)));
+        assert_eq!((find(Cmd::Logo).tick, find(Cmd::Update).tick), (Some(true), Some(true)));
     }
 
     #[test]

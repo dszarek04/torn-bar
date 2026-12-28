@@ -11,7 +11,7 @@
 ## Features
 
 - Energy, nerve, happy and life, with a line that shows how full each bar is.
-- Drug, booster and medical cooldowns, counting down every second.
+- Drug, booster and medical cooldowns, counting down every second. The booster shows its limit too: `13h20m/24h`.
 - Your flight while you travel: destination, time left and how far along you are.
 - Green, yellow and red at a glance. A full energy bar can be green (good) or red (wasting), your choice.
 - Torn's own status icons, the same ones the game shows for each cooldown.
@@ -19,6 +19,7 @@
 - Compact mode: just a row of coloured dots that opens under the mouse.
 - Click to open Torn. Drag it anywhere along the bar, or let it sit next to the View Bar Spotify widget. Works on every monitor's bar.
 - Every setting is in the right-click menu. No config file to learn.
+- Updates itself: on its start it looks for a newer release and installs it.
 
 | Match the bar | Glass | Compact |
 |:---:|:---:|:---:|
@@ -42,7 +43,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 Do not run it as administrator. The program is not digitally signed, so Windows may show a warning.
 
-WinRust starts the widget every time you sign in. To update, download the latest version and run the script again: your settings and key are kept. To remove everything, run `install.ps1 -Uninstall`.
+WinRust starts the widget every time you sign in. From version 1.2.0 it [updates itself](#updates); an older one is updated by downloading the latest version and running the script again. Your settings and key are kept. To remove everything, run `install.ps1 -Uninstall`.
 
 <details>
 <summary>Build it yourself</summary>
@@ -85,22 +86,31 @@ Everything is in the right-click menu. The same settings live in `%LOCALAPPDATA%
 | Compact | `compact` | `yes` / `no` |
 | Captions | `captions` | `yes` / `no` |
 | Torn's icons | `icons` | `yes` / `no` |
+| Torn's logo | `logo` | `yes` / `no`: the logo in front of the readings |
 | Green, yellow and red | `colors` | `yes` / `no` (off: everything in the bar's accent colour) |
 | Full energy and nerve | `full` | `green` (full is good), `red` (full wastes what you would regain) |
 | Refresh every | `refresh` | seconds, 10 to 3600 (menu: 15, 30, 60, 120) |
 | Show on | `monitors` | `all`, `main`, `others` |
 | Sit next to View Bar Spotify | `follow` | `yes` / `no`: stay left of the [View Bar Spotify](https://github.com/jefimdev/view-bar-spotify) widget and move into its place when it hides. Dragging switches it off |
 | Back to the middle of the bar | `position`, `position2`, … | set by dragging |
+| Update automatically | `update` | `yes` / `no` |
+| not in the menu | `booster_max` | the longest your booster cooldown can get, in hours (`24` unless set) |
 | not in the menu | `click_url` | the page a click opens, for example `https://www.torn.com/gym.php` |
 
 **What the colours mean**
 
 - Bars: green from two thirds full, yellow from one third, red below. With "full is red": red when full, yellow from three quarters, green below.
-- Cooldowns: green when ready; while running, the colour of the arrow on Torn's own icon for it, in five steps from green (nearly over) through yellow and orange to red (longest).
+- Cooldowns: green when ready; while running, the colour of the arrow on Torn's own icon for it, in five steps from green (nearly over) through yellow and orange to red (longest). The medical cooldown has a line in that colour; drug and booster have none, since a drug's time is partly chance and boosters add up.
 
 ## Torn's icons
 
 The icons are Torn's artwork and are **not part of this repository or the download**. On its first start the widget fetches Torn's site icon and its status icon sheet from torn.com, as your browser does, and keeps them in `%LOCALAPPDATA%\WinRust\torn-bar\icons`. Switch **Torn's icons** off in the menu to use none.
+
+## Updates
+
+When it starts, the widget asks GitHub for the latest [release](https://github.com/dszarek04/torn-bar/releases). If that is newer, it downloads the new `torn-bar.exe`, checks it against the SHA-256 GitHub publishes for the file, swaps it in and restarts: the widget blinks once. Settings, key and icons stay. Anything that goes wrong leaves the version you have, with a line in `errors.log`.
+
+Switch **Update automatically** off in the menu to stay on a version. The menu shows which one you have.
 
 ## How often it asks Torn
 

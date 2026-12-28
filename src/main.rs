@@ -1,6 +1,6 @@
 //! Torn Bar, by dszarek04: your Torn City status inside the WinRust taskbar.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-mod app; mod bars; mod gfx; mod icons; mod menu; mod settings; mod theme; mod torn; mod view; mod widget;
+mod app; mod bars; mod gfx; mod icons; mod menu; mod settings; mod theme; mod torn; mod update; mod view; mod widget;
 
 use std::io::Write;
 use windows::{Win32::{System::{Com::*, Threading::*}, UI::HiDpi::*}, core::*};
@@ -31,5 +31,6 @@ fn main() {
         if let Some(l) = p.location() { log(&format!("panic {}:{}", l.file().rsplit(['\\', '/']).next().unwrap_or(""), l.line())) }
         std::process::exit(1);
     }));
-    if let Err(e) = app::run() { log(&format!("start {:?}", e.code())) }
+    // a widget that has just updated itself does not look again: a release that is somehow wrong must not loop
+    if let Err(e) = app::run(!args.iter().any(|a| a == "--updated")) { log(&format!("start {:?}", e.code())) }
 }

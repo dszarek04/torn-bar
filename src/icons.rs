@@ -2,7 +2,7 @@
 //! They are not part of this program: on its first start it downloads them from torn.com into the "icons" folder next
 //! to it, as a browser would, and reads them from there afterwards.
 use crate::{gfx::Gfx, settings};
-use windows::{Win32::{Graphics::Direct2D::ID2D1Bitmap, System::Com::Urlmon::URLDownloadToFileW}, core::HSTRING};
+use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
 
 const LOGO: (&str, &str) = ("logo.ico", "https://www.torn.com/favicon.ico");
 const SHEET: (&str, &str) = ("status.svg", "https://www.torn.com/images/v2/svg_icons/sprites/user_status_icons_sprite.svg");
@@ -30,7 +30,7 @@ pub fn download_missing() -> bool {
         let path = folder().join(file);
         if path.is_file() { continue }
         let part = folder().join(format!("{file}.part"));
-        let ok = unsafe { URLDownloadToFileW(None, &HSTRING::from(url), &HSTRING::from(part.as_os_str()), 0, None) }.is_ok();
+        let ok = crate::torn::save(url, &part);
         // a half written or empty file must not stay as the picture
         if ok && std::fs::metadata(&part).is_ok_and(|m| m.len() > 100) && std::fs::rename(&part, &path).is_ok() { got = true } else { let _ = std::fs::remove_file(&part); }
     }
