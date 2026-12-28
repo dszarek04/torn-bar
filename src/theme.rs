@@ -11,6 +11,8 @@ pub struct Theme { pub bg: Rgb, pub line: Rgb, pub hover: Rgb, pub accent: Rgb, 
 pub const GOOD: Rgb = Rgb(48, 209, 88);
 pub const WARN: Rgb = Rgb(255, 214, 10);
 pub const BAD: Rgb = Rgb(255, 69, 58);
+/// The colours of the arrow on Torn's cooldown icons, from nearly over to longest.
+pub const STEPS: [Rgb; 5] = [Rgb(0x42, 0x8E, 0x52), Rgb(0xA5, 0xBD, 0x45), Rgb(0xC9, 0xC1, 0x3C), Rgb(0xD1, 0xA2, 0x38), Rgb(0xC9, 0x6F, 0x48)];
 
 // bg, line, hover, accent, text, dim
 const PALETTES: [(&str, [u32; 6]); 15] = [

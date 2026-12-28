@@ -1,5 +1,5 @@
 //! One widget per bar: where it sits, what it draws, and the mouse on it.
-use crate::{app::App, bars, gfx::{Canvas, Label, rect}, settings::Place, theme::{BAD, GOOD, Rgb, WARN}, view::{Cell, Level}};
+use crate::{app::App, bars, gfx::{Canvas, Label, rect}, settings::Place, theme::{BAD, GOOD, Rgb, STEPS, WARN}, view::{Cell, Level}};
 use windows::Win32::{Foundation::*, UI::WindowsAndMessaging::*};
 
 const PAD: f32 = 8.0;
@@ -23,8 +23,14 @@ pub fn place_for(bar: (i32, i32), x: i32, w: i32, scale: f32) -> Place {
     if x + w / 2 <= (bar.0 + bar.1) / 2 { Place::Left(((x - bar.0) as f32 / scale).round() as i32) } else { Place::Right(((bar.1 - x - w) as f32 / scale).round() as i32) }
 }
 
+/// The left edge of a widget that sits next to a neighbour on the bar (the View Bar Spotify widget): to its left while
+/// the neighbour shows, in its place while it is hidden.
+pub fn beside(neighbour: (i32, i32), showing: bool, w: i32, gap: i32) -> i32 {
+    if showing { neighbour.0 - gap - w } else { neighbour.1 - w }
+}
+
 pub fn level_color(level: Level, accent: Rgb, colors: bool) -> Rgb {
-    match level { Level::Good if colors => GOOD, Level::Warn if colors => WARN, Level::Bad if colors => BAD, _ => accent }
+    match level { Level::Good if colors => GOOD, Level::Warn if colors => WARN, Level::Bad if colors => BAD, Level::Step(i) if colors => STEPS[(i as usize).min(4)], _ => accent }
 }
 
 struct Drag { cursor: i32, left: i32, moved: bool }
@@ -119,7 +125,12 @@ impl Widget {
         });
 
         let span = (bar.rect.left, bar.rect.right);
-        let left = match &self.drag { Some(d) if d.moved => self.rect.left.min(span.1 - w).max(span.0), _ => left_edge(span, w, scale, a.place(self.bar)) };
+        let follow = if cfg.follow { bars::neighbour(bar.rect) } else { None };
+        let left = match (&self.drag, follow) {
+            (Some(d), _) if d.moved => self.rect.left.min(span.1 - w).max(span.0),
+            (_, Some((n, showing))) => beside((n.left, n.right), showing, w, (6.0 * scale) as i32).min(span.1 - w).max(span.0),
+            _ => left_edge(span, w, scale, a.place(self.bar)),
+        };
         let top = bar.rect.top;
         (self.rect, self.scale, self.span) = (RECT { left, top, right: left + w, bottom: top + hp }, scale, span);
         canvas.show(self.hwnd, left, top);
@@ -179,5 +190,12 @@ mod tests {
         let accent = Rgb(1, 2, 3);
         assert_eq!((level_color(Level::Good, accent, true), level_color(Level::Bad, accent, true), level_color(Level::Plain, accent, true)), (GOOD, BAD, accent));
         assert_eq!(level_color(Level::Warn, accent, false), accent);
+        assert_eq!((level_color(Level::Step(0), accent, true), level_color(Level::Step(4), accent, true), level_color(Level::Step(3), accent, false)), (STEPS[0], STEPS[4], accent));
+    }
+
+    #[test]
+    fn a_follower_moves_into_its_hidden_neighbours_place() {
+        assert_eq!(beside((1700, 1920), true, 400, 6), 1294, "left of the neighbour");
+        assert_eq!(beside((1700, 1920), false, 400, 6), 1520, "where the neighbour ends");
     }
 }

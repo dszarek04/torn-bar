@@ -28,7 +28,7 @@ pub const REFRESH: [u64; 4] = [15, 30, 60, 120];
 /// The settings as the widget uses them.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Cfg {
-    pub key: String, pub glass: bool, pub compact: bool, pub colors: bool, pub full_is_red: bool, pub captions: bool, pub icons: bool,
+    pub key: String, pub glass: bool, pub compact: bool, pub colors: bool, pub full_is_red: bool, pub captions: bool, pub icons: bool, pub follow: bool,
     pub show: [bool; 8], pub refresh: u64, pub monitors: Monitors, pub click_url: String,
 }
 
@@ -99,6 +99,7 @@ fn cfg<'a>(get: impl Fn(&str) -> Option<&'a str>) -> Cfg {
         full_is_red: get("full") == Some("red"),
         captions: flag("captions", true),
         icons: flag("icons", true),
+        follow: flag("follow", false),
         show: ITEMS.map(|(_, name, _, on)| flag(&format!("show_{name}"), on)),
         refresh: get("refresh").and_then(|v| v.parse().ok()).map_or(30, |v: u64| v.clamp(10, 3600)),
         monitors: match get("monitors") { Some("main") => Monitors::Main, Some("others") => Monitors::Others, _ => Monitors::All },

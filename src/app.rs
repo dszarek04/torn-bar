@@ -125,6 +125,7 @@ impl App {
                 self.set("refresh", Some(&next.to_string()));
             }
             Cmd::Monitors => self.set("monitors", Some(match self.cfg.monitors { Monitors::All => "main", Monitors::Main => "others", Monitors::Others => "all" })),
+            Cmd::Follow => self.flip("follow", self.cfg.follow),
             Cmd::ResetPlace => self.set(&settings::place_key(bar), None),
             Cmd::Help => open(HELP),
             Cmd::Quit => unsafe { PostQuitMessage(0) },
@@ -196,7 +197,8 @@ fn handle(all: &mut All, h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LR
             WM_LBUTTONUP => {
                 unsafe { let _ = ReleaseCapture(); }
                 match w.mouse_up() {
-                    Up::Dropped(place) => all.app.set(&settings::place_key(i), Some(&settings::place_text(place))),
+                    // a widget put somewhere by hand stays there: it no longer follows its neighbour
+                    Up::Dropped(place) => { all.app.set(&settings::place_key(i), Some(&settings::place_text(place))); if all.app.cfg.follow { all.app.set("follow", Some("no")) } }
                     Up::Click if torn::valid_key(&all.app.cfg.key) => open(&all.app.cfg.click_url),
                     Up::Click => { let (r, s, top) = (w.rect, w.scale(), bars::get(i).is_some_and(|b| b.top)); all.menu.open(&all.app, i, r, s, top) }
                     Up::Nothing => {}

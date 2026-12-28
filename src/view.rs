@@ -2,7 +2,11 @@
 use crate::{icons, settings::{Cfg, ITEMS, Item}, torn::{Bar, Status, dur}};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Level { Good, Warn, Bad, Plain }
+pub enum Level {
+    Good, Warn, Bad, Plain,
+    /// a running cooldown, in the five steps (0 = nearly over, 4 = longest) and colours of Torn's own icon for it
+    Step(u8),
+}
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Cell {
@@ -27,20 +31,17 @@ fn bar_level(b: Bar, full_is_red: bool) -> Level {
     }
 }
 
-/// A cooldown: ready is green, the last quarter of an hour yellow, longer red.
-fn cool_level(left: i64) -> Level {
-    match left { ..=0 => Level::Good, 1..=900 => Level::Warn, _ => Level::Bad }
-}
-
 /// The cells for a status that is `age` seconds old: cooldowns and the flight count down in between two answers.
 pub fn cells(s: &Status, cfg: &Cfg, age: i64) -> Vec<Cell> {
     let mut out = vec![];
     for (item, _, caption, _) in ITEMS {
         if !cfg.shows(item) { continue }
         let bar = |b: Bar, flip: bool| Cell { item: Some(item), title: format!("{}/{}", b.now, b.max), caption, level: bar_level(b, flip && cfg.full_is_red), fill: if b.max > 0 { (b.now as f32 / b.max as f32).clamp(0.0, 1.0) } else { 0.0 }, icon: None };
+        // a cooldown: green when it is over, else the colour of the icon Torn shows for what is left
         let cool = |total: i64, icon: fn(i64) -> u32| {
             let left = (total - age).max(0);
-            Cell { item: Some(item), title: if left > 0 { dur(left) } else { "Ready".into() }, caption, level: cool_level(left), fill: 1.0, icon: Some((icon(left), left == 0)) }
+            let level = if left == 0 { Level::Good } else { Level::Step((icon(left) - icon(0)) as u8) };
+            Cell { item: Some(item), title: if left > 0 { dur(left) } else { "Ready".into() }, caption, level, fill: 1.0, icon: Some((icon(left), left == 0)) }
         };
         out.push(match item {
             Item::Energy => bar(s.energy, true),
@@ -95,7 +96,7 @@ mod tests {
     fn the_default_cells() {
         let c = cells(&status(), &cfg(&[]), 0);
         assert_eq!(c.iter().map(|c| c.title.as_str()).collect::<Vec<_>>(), ["150/150", "10/60", "1h23m", "10m", "UAE 16m"]);
-        assert_eq!(c.iter().map(|c| c.level).collect::<Vec<_>>(), [Level::Good, Level::Bad, Level::Bad, Level::Warn, Level::Plain]);
+        assert_eq!(c.iter().map(|c| c.level).collect::<Vec<_>>(), [Level::Good, Level::Bad, Level::Step(2), Level::Step(0), Level::Plain]);
         assert_eq!((c[0].fill, c[4].fill), (1.0, 0.75));
         assert_eq!(c.iter().map(|c| c.icon).collect::<Vec<_>>(), [None, None, Some((51, false)), Some((49 - 10, false)), Some((71, false))], "Torn's icons: drug 1-2 h, booster under 6 h, traveling");
     }

@@ -2,7 +2,7 @@
 
 <p align="center">Your <a href="https://www.torn.com">Torn City</a> status, inside the <a href="https://github.com/HuhDept/WinRust">WinRust</a> taskbar.</p>
 
-<p align="center"><img src="docs/style-bar.png" alt="The widget on the taskbar: energy, nerve, drug and booster cooldowns and a flight, each with a coloured line"></p>
+<p align="center"><img src="docs/style-bar.png" alt="The widget on the taskbar: energy, nerve, drug and booster cooldowns, each with a coloured line"></p>
 
 > [!IMPORTANT]
 > This is a mod for WinRust, not a standalone app. **[WinRust](https://github.com/HuhDept/WinRust) must be installed.**
@@ -17,7 +17,7 @@
 - Torn's own status icons, the same ones the game shows for each cooldown.
 - Matches your WinRust style, colours and font, or uses a Glass look.
 - Compact mode: just a row of coloured dots that opens under the mouse.
-- Click to open Torn. Drag it anywhere along the bar. Works on every monitor's bar.
+- Click to open Torn. Drag it anywhere along the bar, or let it sit next to the View Bar Spotify widget. Works on every monitor's bar.
 - Every setting is in the right-click menu. No config file to learn.
 
 | Match the bar | Glass | Compact |
@@ -89,13 +89,14 @@ Everything is in the right-click menu. The same settings live in `%LOCALAPPDATA%
 | Full energy and nerve | `full` | `green` (full is good), `red` (full wastes what you would regain) |
 | Refresh every | `refresh` | seconds, 10 to 3600 (menu: 15, 30, 60, 120) |
 | Show on | `monitors` | `all`, `main`, `others` |
+| Sit next to View Bar Spotify | `follow` | `yes` / `no`: stay left of the [View Bar Spotify](https://github.com/jefimdev/view-bar-spotify) widget and move into its place when it hides. Dragging switches it off |
 | Back to the middle of the bar | `position`, `position2`, … | set by dragging |
 | not in the menu | `click_url` | the page a click opens, for example `https://www.torn.com/gym.php` |
 
 **What the colours mean**
 
 - Bars: green from two thirds full, yellow from one third, red below. With "full is red": red when full, yellow from three quarters, green below.
-- Cooldowns: green when ready, yellow in the last 15 minutes, red while longer.
+- Cooldowns: green when ready; while running, the colour of the arrow on Torn's own icon for it, in five steps from green (nearly over) through yellow and orange to red (longest).
 
 ## Torn's icons
 

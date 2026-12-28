@@ -61,6 +61,20 @@ fn full_screen(mon: HMONITOR, m: RECT) -> bool {
     }
 }
 
+/// The View Bar Spotify widget on this bar, if that mod runs: its rectangle and whether it shows right now (it leaves
+/// after a while without music). A hidden one still says where it would be.
+pub fn neighbour(bar: RECT) -> Option<(RECT, bool)> {
+    let mut last = None;
+    while let Ok(h) = unsafe { FindWindowExW(None, last, w!("ViewBarSpotify"), w!("View Bar Spotify")) } {
+        if h.is_invalid() { break }
+        last = Some(h);
+        let Some(r) = rect_of(h) else { continue };
+        let on_bar = r.left >= bar.left && r.right <= bar.right && r.top < bar.bottom && r.bottom > bar.top && r.right - r.left > 8;
+        if on_bar { return Some((r, unsafe { IsWindowVisible(h).as_bool() })) }
+    }
+    None
+}
+
 /// Puts the window back above the bar when the bar came in front of it.
 pub fn keep_above(h: HWND) {
     unsafe { let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
