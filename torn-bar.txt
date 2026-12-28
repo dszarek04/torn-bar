@@ -1,0 +1,9 @@
+# name: Torn Bar
+# author: dszarek04
+# github: https://github.com/dszarek04
+# description: Torn City status widget for the WinRust taskbar: energy, nerve, cooldowns and travel, with Torn's own icons
+startup Torn Bar = "%LOCALAPPDATA%\WinRust\torn-bar\torn-bar.exe"
+command Torn Bar: open = "%LOCALAPPDATA%\WinRust\torn-bar\torn-bar.exe"
+command Torn Bar: Glass style = "%LOCALAPPDATA%\WinRust\torn-bar\torn-bar.exe" --style glass
+command Torn Bar: bar style = "%LOCALAPPDATA%\WinRust\torn-bar\torn-bar.exe" --style bar
+command Torn Bar: close = "%LOCALAPPDATA%\WinRust\torn-bar\torn-bar.exe" --close

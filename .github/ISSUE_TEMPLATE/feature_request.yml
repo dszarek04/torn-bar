@@ -1,0 +1,16 @@
+name: Idea
+description: Something the widget could show or do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like?
+      description: What it should show or do, and when it would help you in the game.
+    validations:
+      required: true
+  - type: textarea
+    id: api
+    attributes:
+      label: Torn API
+      description: If you know it, the API selection that has the data (for example "user > money").

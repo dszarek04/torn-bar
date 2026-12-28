@@ -1,0 +1,32 @@
+name: Bug report
+description: Something does not work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "**Never paste your Torn API key here.** If one slipped into a screenshot or text, delete it in Torn (Settings > API Keys) right away."
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what you got instead. A screenshot of the bar helps.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Torn Bar version
+      description: The release you downloaded, for example v1.0.0
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Windows and WinRust
+      description: For example Windows 11 24H2, WinRust 0.9, bar style "normal", 150 % scaling, two monitors
+  - type: textarea
+    id: log
+    attributes:
+      label: errors.log
+      description: "The contents of %LOCALAPPDATA%\\WinRust\\torn-bar\\errors.log, if the file exists. It holds no key and nothing from Torn."
+      render: text

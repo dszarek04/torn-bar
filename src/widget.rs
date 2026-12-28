@@ -1,0 +1,183 @@
+//! One widget per bar: where it sits, what it draws, and the mouse on it.
+use crate::{app::App, bars, gfx::{Canvas, Label, rect}, settings::Place, theme::{BAD, GOOD, Rgb, WARN}, view::{Cell, Level}};
+use windows::Win32::{Foundation::*, UI::WindowsAndMessaging::*};
+
+const PAD: f32 = 8.0;
+const GAP: f32 = 14.0;
+const ICON: f32 = 24.0; // room for an icon in front of a cell's texts
+const WHITE: Rgb = Rgb(255, 255, 255);
+
+/// The widget's left edge on screen: where the user dragged it, or the middle of the bar. Never outside the bar.
+pub fn left_edge(bar: (i32, i32), w: i32, scale: f32, place: Option<Place>) -> i32 {
+    let x = match place {
+        None => bar.0 + (bar.1 - bar.0 - w) / 2,
+        Some(Place::Left(n)) => bar.0 + (n as f32 * scale) as i32,
+        Some(Place::Right(n)) => bar.1 - (n as f32 * scale) as i32 - w,
+    };
+    x.min(bar.1 - w).max(bar.0)
+}
+
+/// The place to remember for a widget dropped at `x`: measured from the nearer end of the bar, so it stays there when
+/// the widget grows, shrinks or the screen changes.
+pub fn place_for(bar: (i32, i32), x: i32, w: i32, scale: f32) -> Place {
+    if x + w / 2 <= (bar.0 + bar.1) / 2 { Place::Left(((x - bar.0) as f32 / scale).round() as i32) } else { Place::Right(((bar.1 - x - w) as f32 / scale).round() as i32) }
+}
+
+pub fn level_color(level: Level, accent: Rgb, colors: bool) -> Rgb {
+    match level { Level::Good if colors => GOOD, Level::Warn if colors => WARN, Level::Bad if colors => BAD, _ => accent }
+}
+
+struct Drag { cursor: i32, left: i32, moved: bool }
+
+pub enum Up { Click, Dropped(Place), Nothing }
+
+pub struct Widget { pub hwnd: HWND, pub bar: usize, canvas: Option<Canvas>, pub hover: bool, shown: bool, drag: Option<Drag>, pub rect: RECT, scale: f32, span: (i32, i32) }
+
+/// A cell measured: its texts and how wide it is.
+struct Laid { title: Option<Label>, caption: Option<Label>, icon: Option<(u32, bool)>, w: f32 }
+
+impl Widget {
+    pub fn new(bar: usize, hwnd: HWND) -> Widget {
+        Widget { hwnd, bar, canvas: None, hover: false, shown: false, drag: None, rect: RECT::default(), scale: 1.0, span: (0, 0) }
+    }
+
+    fn hide(&mut self) {
+        if std::mem::replace(&mut self.shown, false) { unsafe { let _ = ShowWindow(self.hwnd, SW_HIDE); } }
+        (self.hover, self.drag) = (false, None);
+    }
+
+    /// Measures, draws and places the widget; hides it when its bar is gone, hidden or under a full screen program.
+    pub fn update(&mut self, a: &App, cells: &[Cell], open: bool) {
+        let Some(bar) = bars::get(self.bar).filter(|b| b.usable && a.on_bar(self.bar)) else { return self.hide() };
+        let (scale, h) = (bar.scale, (bar.rect.bottom - bar.rect.top) as f32 / bar.scale);
+        let (g, cfg, t) = (&a.gfx, &a.cfg, &a.theme);
+        let full = !cfg.compact || self.hover || open;
+        let two_lines = cfg.captions && h >= 40.0;
+        let tile = (h - 16.0).clamp(14.0, 28.0);
+
+        let laid: Vec<Laid> = if !full { vec![] } else {
+            cells.iter().map(|c| {
+                let title = g.label(&c.title, &a.font, 12.5, 600);
+                let caption = if two_lines { g.label(c.caption, &a.font, 10.5, 400) } else { None };
+                let icon = c.icon.filter(|i| cfg.icons && a.icons.status(i.0).is_some());
+                let texts = title.as_ref().map_or(0.0, |l| l.w).max(caption.as_ref().map_or(0.0, |l| l.w)).max(36.0);
+                Laid { title, caption, icon, w: texts + if icon.is_some() { ICON } else { 0.0 } }
+            }).collect()
+        };
+        let dots = if full { 0.0 } else { cells.len() as f32 * 10.0 };
+        let content: f32 = laid.iter().map(|l| GAP + l.w).sum::<f32>() + if dots > 0.0 { 6.0 + dots } else { 0.0 };
+        let (w, hp) = (((PAD + tile + content + PAD + 2.0) * scale).ceil() as i32, bar.rect.bottom - bar.rect.top);
+        if self.canvas.as_ref().is_none_or(|c| c.w != w || c.h != hp) { self.canvas = Canvas::new(w, hp).ok() }
+        let Some(canvas) = &self.canvas else { return };
+
+        let wd = w as f32 / scale;
+        g.paint(canvas, scale, |g| {
+            let radius = if t.square { 0.0 } else { 7.0 };
+            let body = rect(0.0, 5.0, wd, h - 10.0);
+            if cfg.glass {
+                let round = if t.square { 0.0 } else { (h - 10.0) / 2.0 };
+                g.fill(body, round, t.bg, 0.35);
+                g.shade(body, round, WHITE, &[(0.0, 0.26), (0.45, 0.12), (0.55, 0.07), (1.0, 0.16)], false);
+                g.shade(body, round, WHITE, &[(0.0, 0.55), (0.6, 0.14), (1.0, 0.34)], true);
+            } else {
+                // a touch of colour everywhere: Windows gives the mouse only to pixels that are not fully clear
+                g.fill(rect(0.0, 0.0, wd, h), 0.0, t.bg, 0.02);
+                if self.hover || open { g.fill(body, radius, t.hover, 1.0); g.outline(body, radius, t.line, 0.6) }
+            }
+            // Torn's site icon; a letter until it has been downloaded
+            let (tx, ty) = (PAD, (h - tile) / 2.0);
+            match a.icons.logo().filter(|_| cfg.icons) {
+                Some(b) => g.draw(b, rect(tx, ty, tile, tile), 1.0),
+                None => {
+                    g.fill(rect(tx, ty, tile, tile), if t.square { 0.0 } else { tile / 2.0 }, t.accent, 1.0);
+                    let l = g.label("T", &a.font, tile * 0.6, 700);
+                    if let Some(m) = &l { g.write(&l, tx + (tile - m.w) / 2.0, ty + (tile - m.h) / 2.0, WHITE, 1.0) }
+                }
+            }
+            let mut x = PAD + tile;
+            if !full {
+                x += 6.0;
+                for c in cells { g.dot(x + 5.0, h / 2.0, 3.0, level_color(c.level, t.accent, cfg.colors), 1.0); x += 10.0 }
+                return;
+            }
+            for (c, l) in cells.iter().zip(&laid) {
+                x += GAP;
+                let mut tx = x;
+                if let Some((n, faded)) = l.icon && let Some(b) = a.icons.status(n) { g.draw(b, rect(x, (h - 5.0 - 18.0) / 2.0, 18.0, 18.0), if faded { 0.4 } else { 1.0 }); tx += ICON }
+                let (th, ch) = (l.title.as_ref().map_or(0.0, |l| l.h), l.caption.as_ref().map_or(0.0, |l| l.h));
+                let top = (h - 5.0 - th - ch) / 2.0 + if ch > 0.0 { 0.5 } else { -1.0 };
+                g.write(&l.title, tx, top, t.text, 1.0);
+                g.write(&l.caption, tx, top + th - 1.5, t.dim, 1.0);
+                // the line under the cell: how full the bar is, or the colour of a cooldown
+                if c.item.is_some() {
+                    let line = rect(x, h - 9.0, l.w, 2.5);
+                    g.fill(line, 1.25, t.text, 0.14);
+                    if c.fill > 0.0 { g.fill(rect(x, h - 9.0, (l.w * c.fill).max(2.5), 2.5), 1.25, level_color(c.level, t.accent, cfg.colors), 1.0) }
+                }
+                x += l.w;
+            }
+        });
+
+        let span = (bar.rect.left, bar.rect.right);
+        let left = match &self.drag { Some(d) if d.moved => self.rect.left.min(span.1 - w).max(span.0), _ => left_edge(span, w, scale, a.place(self.bar)) };
+        let top = bar.rect.top;
+        (self.rect, self.scale, self.span) = (RECT { left, top, right: left + w, bottom: top + hp }, scale, span);
+        canvas.show(self.hwnd, left, top);
+        if !std::mem::replace(&mut self.shown, true) { unsafe { let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE); } }
+        bars::keep_above(self.hwnd);
+    }
+
+    pub fn scale(&self) -> f32 { self.scale }
+
+    pub fn mouse_down(&mut self, cursor: i32) { self.drag = Some(Drag { cursor, left: self.rect.left, moved: false }) }
+
+    /// True while the widget is being dragged along the bar: it wants a new picture.
+    pub fn mouse_move(&mut self, cursor: i32) -> bool {
+        let (w, span, scale) = (self.rect.right - self.rect.left, self.span, self.scale);
+        let Some(d) = &mut self.drag else { return false };
+        if !d.moved && (cursor - d.cursor).abs() < (5.0 * scale) as i32 { return false }
+        d.moved = true;
+        self.rect.left = (d.left + cursor - d.cursor).min(span.1 - w).max(span.0);
+        self.rect.right = self.rect.left + w;
+        true
+    }
+
+    pub fn mouse_up(&mut self) -> Up {
+        match self.drag.take() {
+            Some(d) if d.moved => Up::Dropped(place_for(self.span, self.rect.left, self.rect.right - self.rect.left, self.scale)),
+            Some(_) => Up::Click,
+            None => Up::Nothing,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_widget_sits_in_the_middle_until_it_is_dragged() {
+        assert_eq!(left_edge((0, 2000), 400, 1.0, None), 800);
+        assert_eq!(left_edge((-1920, 0), 400, 1.0, Some(Place::Left(100))), -1820);
+        assert_eq!(left_edge((0, 2000), 400, 1.5, Some(Place::Right(100))), 1450);
+        assert_eq!(left_edge((0, 2000), 400, 1.0, Some(Place::Left(5000))), 1600, "never past the end of the bar");
+        assert_eq!(left_edge((0, 300), 400, 1.0, Some(Place::Right(0))), 0);
+    }
+
+    #[test]
+    fn a_dropped_widget_remembers_the_nearer_end() {
+        assert_eq!(place_for((0, 2000), 150, 400, 1.0), Place::Left(150));
+        assert_eq!(place_for((0, 2000), 1500, 400, 1.0), Place::Right(100));
+        assert_eq!(place_for((0, 2000), 300, 400, 1.5), Place::Left(200));
+        for (x, scale) in [(0, 1.0), (640, 1.25), (1333, 1.5), (1600, 2.0)] {
+            assert!((left_edge((0, 2000), 400, scale, Some(place_for((0, 2000), x, 400, scale))) - x).abs() <= 1, "{x} at {scale}");
+        }
+    }
+
+    #[test]
+    fn colours_can_be_switched_off() {
+        let accent = Rgb(1, 2, 3);
+        assert_eq!((level_color(Level::Good, accent, true), level_color(Level::Bad, accent, true), level_color(Level::Plain, accent, true)), (GOOD, BAD, accent));
+        assert_eq!(level_color(Level::Warn, accent, false), accent);
+    }
+}
