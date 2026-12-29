@@ -17,6 +17,7 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 cargo run            # shows the widget on the bar; settings.ini is made next to the exe in target\debug
 target\debug\torn-bar.exe --close
+cargo test shots -- --ignored   # draws the Customize window into .bmp files, without a bar (see the test in app.rs)
 ```
 
 `install.ps1` in a clone builds from source and installs for real.
@@ -33,14 +34,15 @@ target\debug\torn-bar.exe --close
 | `src/icons.rs` | downloading Torn's pictures and picking the icon for a cooldown |
 | `src/widget.rs` | one widget on one bar: layout, drawing, dragging |
 | `src/menu.rs` | the right-click menu |
+| `src/customize.rs` | the Customize window: the preview, the settings of what is selected, its mouse and keys |
 | `src/bars.rs` | finding the bars, full screen programs |
 | `src/gfx.rs` | Direct2D drawing into a layered window |
-| `src/app.rs` | the windows, the tick, the worker threads, what each menu row does |
+| `src/app.rs` | the windows, the tick, the worker threads, what each menu row and each control of the Customize window does |
 
 ## Rules
 
 - Logic that needs no Windows call goes into a function with a test (see `view.rs`, `settings.rs`).
-- A new setting gets: a line in `settings.rs`, a row in `menu.rs`, a line in the README table.
+- A new setting gets: a line in `settings.rs`, a row in `customize.rs`, a line in the README table.
 - The widget asks Torn for as little as it shows. A new reading that needs another API selection must also be added to the key link in `torn.rs` and named in the README.
 - **Torn's artwork is never committed.** The widget downloads it from torn.com at run time (`icons.rs`).
 - **No keys.** Never commit, log or print an API key; `errors.log` holds only where an error happened.

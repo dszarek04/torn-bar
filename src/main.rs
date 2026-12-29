@@ -1,6 +1,6 @@
 //! Torn Bar, by dszarek04: your Torn City status inside the WinRust taskbar.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-mod app; mod bars; mod gfx; mod icons; mod menu; mod settings; mod theme; mod torn; mod update; mod view; mod widget;
+mod app; mod bars; mod customize; mod gfx; mod icons; mod menu; mod settings; mod theme; mod torn; mod update; mod view; mod widget;
 
 use std::io::Write;
 use windows::{Win32::{System::{Com::*, Threading::*}, UI::HiDpi::*}, core::*};

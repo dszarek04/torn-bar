@@ -1,10 +1,9 @@
 //! One widget per bar: where it sits, what it draws, and the mouse on it.
-use crate::{app::App, bars, gfx::{Canvas, Label, rect}, settings::Place, theme::{BAD, GOOD, Rgb, STEPS, WARN}, view::{Cell, Level}};
+use crate::{app::App, bars, gfx::{Canvas, Gfx, Label, rect}, settings::{Cfg, Item, Place}, theme::{Rgb, STEPS}, view::{Cell, Level}};
 use std::time::Instant;
 use windows::Win32::{Foundation::*, UI::WindowsAndMessaging::*};
 
-const PAD: f32 = 8.0;
-const GAP: f32 = 14.0;
+pub const PAD: f32 = 8.0;
 const ICON: f32 = 24.0; // room for an icon in front of a cell's texts
 const WHITE: Rgb = Rgb(255, 255, 255);
 
@@ -44,8 +43,16 @@ pub fn carry_on(x: i32, old: (i32, i32), new: (i32, i32)) -> i32 {
     if new.1 == old.1 { x + new.0 - old.0 } else { x }
 }
 
-pub fn level_color(level: Level, accent: Rgb, colors: bool) -> Rgb {
-    match level { Level::Good if colors => GOOD, Level::Warn if colors => WARN, Level::Bad if colors => BAD, Level::Step(i) if colors => STEPS[(i as usize).min(4)], _ => accent }
+/// The colour of a cell's line and dot: the user's own for it, else the one of its level, else the bar's accent.
+pub fn level_color(c: &Cell, accent: Rgb, cfg: &Cfg) -> Rgb {
+    match c.level {
+        _ if c.own.is_some() => c.own.unwrap_or(accent),
+        Level::Good if cfg.colors => cfg.good,
+        Level::Warn if cfg.colors => cfg.warn,
+        Level::Bad if cfg.colors => cfg.bad,
+        Level::Step(i) if cfg.colors => STEPS[(i as usize).min(4)],
+        _ => accent,
+    }
 }
 
 struct Drag { cursor: i32, left: i32, moved: bool }
@@ -57,14 +64,79 @@ pub enum Up { Click, Dropped(Place), Nothing }
 #[derive(Clone, Copy, PartialEq)]
 pub enum Glance { Still, Moved, Stale }
 
-pub struct Widget { pub hwnd: HWND, pub bar: usize, canvas: Option<Canvas>, pub hover: bool, shown: bool, drag: Option<Drag>, pub rect: RECT, scale: f32, span: (i32, i32), on: RECT, seen: Option<bars::Neighbour>, goal: i32, at: Instant }
+pub struct Widget { pub hwnd: HWND, pub bar: usize, canvas: Option<Canvas>, pub hover: bool, shown: bool, drag: Option<Drag>, pub rect: RECT, scale: f32, span: (i32, i32), on: RECT, seen: Option<bars::Neighbour>, goal: i32, at: Instant,
+    /// the right end of each field in the picture, in its pixels, with the reading it shows
+    fields: Vec<(i32, Option<Item>)> }
 
 /// A cell measured: its texts and how wide it is.
-struct Laid { title: Option<Label>, caption: Option<Label>, icon: Option<(u32, bool)>, w: f32 }
+pub struct Laid { title: Option<Label>, caption: Option<Label>, icon: Option<(u32, bool)>, pub w: f32 }
+
+/// Whether a bar `h` high shows the captions under the readings.
+pub fn two_lines(a: &App, h: f32) -> bool { a.cfg.captions && h >= 40.0 }
+
+/// The size of the logo on a bar `h` high.
+pub fn tile(h: f32) -> f32 { (h - 16.0).clamp(14.0, 28.0) }
+
+pub fn measure(a: &App, c: &Cell, two_lines: bool) -> Laid {
+    let k = a.cfg.size as f32 / 100.0;
+    let title = a.gfx.label(&c.title, &a.font, 12.5 * k, if a.cfg.bold { 600 } else { 400 });
+    let caption = if two_lines { a.gfx.label(&c.caption, &a.font, 10.5 * k, 400) } else { None };
+    let icon = c.icon.filter(|i| a.cfg.icons && a.icons.status(i.0).is_some());
+    let texts = title.as_ref().map_or(0.0, |l| l.w).max(caption.as_ref().map_or(0.0, |l| l.w)).max(36.0);
+    Laid { title, caption, icon, w: texts + if icon.is_some() { ICON } else { 0.0 } }
+}
+
+/// What is behind the readings of a widget `w` wide on a bar `h` high. `lit`: the mouse is on it.
+pub fn draw_body(g: &Gfx, a: &App, w: f32, h: f32, lit: bool) {
+    let (cfg, t) = (&a.cfg, &a.theme);
+    let body = rect(0.0, 5.0, w, h - 10.0);
+    if cfg.glass {
+        let round = if t.square { 0.0 } else { (h - 10.0) / 2.0 };
+        g.fill(body, round, t.bg, cfg.solid as f32 / 100.0);
+        g.shade(body, round, WHITE, &[(0.0, 0.26), (0.45, 0.12), (0.55, 0.07), (1.0, 0.16)], false);
+        g.shade(body, round, WHITE, &[(0.0, 0.55), (0.6, 0.14), (1.0, 0.34)], true);
+    } else if lit {
+        let radius = if t.square { 0.0 } else { 7.0 };
+        g.fill(body, radius, t.hover, 1.0);
+        g.outline(body, radius, t.line, 0.6);
+    }
+}
+
+/// Torn's site icon at `x`; a letter until it has been downloaded.
+pub fn draw_logo(g: &Gfx, a: &App, x: f32, h: f32, alpha: f32) {
+    let (tile, t) = (tile(h), &a.theme);
+    let y = (h - tile) / 2.0;
+    match a.icons.logo().filter(|_| a.cfg.icons) {
+        Some(b) => g.draw(b, rect(x, y, tile, tile), alpha),
+        None => {
+            g.fill(rect(x, y, tile, tile), if t.square { 0.0 } else { tile / 2.0 }, t.accent, alpha);
+            let l = g.label("T", &a.font, tile * 0.6, 700);
+            if let Some(m) = &l { g.write(&l, x + (tile - m.w) / 2.0, y + (tile - m.h) / 2.0, WHITE, alpha) }
+        }
+    }
+}
+
+/// One cell with its left edge at `x` on a bar `h` high.
+pub fn draw_cell(g: &Gfx, a: &App, c: &Cell, l: &Laid, x: f32, h: f32, alpha: f32) {
+    let t = &a.theme;
+    let mut tx = x;
+    if let Some((n, faded)) = l.icon && let Some(b) = a.icons.status(n) { g.draw(b, rect(x, (h - 5.0 - 18.0) / 2.0, 18.0, 18.0), alpha * if faded { 0.4 } else { 1.0 }); tx += ICON }
+    let (th, ch) = (l.title.as_ref().map_or(0.0, |l| l.h), l.caption.as_ref().map_or(0.0, |l| l.h));
+    let top = (h - 5.0 - th - ch) / 2.0 + if ch > 0.0 { 0.5 } else { -1.0 };
+    g.write(&l.title, tx, top, t.text, alpha);
+    g.write(&l.caption, tx, top + th - 1.5, t.dim, alpha);
+    // the line under the cell: how full the bar is, how far the flight is, or the colour of a cooldown
+    if let Some(fill) = c.fill {
+        let thick = a.cfg.thick as f32 / 10.0;
+        let y = h - 6.5 - thick;
+        g.fill(rect(x, y, l.w, thick), thick / 2.0, t.text, 0.14 * alpha);
+        if fill > 0.0 { g.fill(rect(x, y, (l.w * fill).max(thick), thick), thick / 2.0, level_color(c, t.accent, &a.cfg), alpha) }
+    }
+}
 
 impl Widget {
     pub fn new(bar: usize, hwnd: HWND) -> Widget {
-        Widget { hwnd, bar, canvas: None, hover: false, shown: false, drag: None, rect: RECT::default(), scale: 1.0, span: (0, 0), on: RECT::default(), seen: None, goal: 0, at: Instant::now() }
+        Widget { hwnd, bar, canvas: None, hover: false, shown: false, drag: None, rect: RECT::default(), scale: 1.0, span: (0, 0), on: RECT::default(), seen: None, goal: 0, at: Instant::now(), fields: vec![] }
     }
 
     fn hide(&mut self) {
@@ -110,75 +182,41 @@ impl Widget {
         let (scale, h) = (bar.scale, (bar.rect.bottom - bar.rect.top) as f32 / bar.scale);
         let (g, cfg, t) = (&a.gfx, &a.cfg, &a.theme);
         let full = !cfg.compact || self.hover || open;
-        let two_lines = cfg.captions && h >= 40.0;
-        let tile = (h - 16.0).clamp(14.0, 28.0);
+        let two_lines = two_lines(a, h);
+        let tile = tile(h);
 
-        let laid: Vec<Laid> = if !full { vec![] } else {
-            cells.iter().map(|c| {
-                let title = g.label(&c.title, &a.font, 12.5, 600);
-                let caption = if two_lines { g.label(c.caption, &a.font, 10.5, 400) } else { None };
-                let icon = c.icon.filter(|i| cfg.icons && a.icons.status(i.0).is_some());
-                let texts = title.as_ref().map_or(0.0, |l| l.w).max(caption.as_ref().map_or(0.0, |l| l.w)).max(36.0);
-                Laid { title, caption, icon, w: texts + if icon.is_some() { ICON } else { 0.0 } }
-            }).collect()
-        };
+        let laid: Vec<Laid> = if full { cells.iter().map(|c| measure(a, c, two_lines)).collect() } else { vec![] };
         let dots = if full { 0.0 } else { cells.len() as f32 * 10.0 };
-        let content: f32 = laid.iter().map(|l| GAP + l.w).sum::<f32>() + if dots > 0.0 { 6.0 + dots } else { 0.0 };
+        let gap = cfg.gap as f32;
+        let content: f32 = laid.iter().map(|l| gap + l.w).sum::<f32>() + if dots > 0.0 { 6.0 + dots } else { 0.0 };
         // Torn's logo in front, unless it is switched off; a widget with nothing else to show keeps it
         let logo = cfg.logo || cells.is_empty();
-        let lead = if logo { PAD + tile } else if full { PAD + 2.0 - GAP } else { 2.0 };
+        let lead = if logo { PAD + tile } else if full { PAD + 2.0 - gap } else { 2.0 };
         let (w, hp) = (((lead + content + PAD + 2.0) * scale).ceil() as i32, bar.rect.bottom - bar.rect.top);
         if self.canvas.as_ref().is_none_or(|c| c.w != w || c.h != hp) { self.canvas = Canvas::new(w, hp).ok() }
         let Some(canvas) = &self.canvas else { return };
 
         let wd = w as f32 / scale;
         g.paint(canvas, scale, |g| {
-            let radius = if t.square { 0.0 } else { 7.0 };
-            let body = rect(0.0, 5.0, wd, h - 10.0);
-            if cfg.glass {
-                let round = if t.square { 0.0 } else { (h - 10.0) / 2.0 };
-                g.fill(body, round, t.bg, 0.35);
-                g.shade(body, round, WHITE, &[(0.0, 0.26), (0.45, 0.12), (0.55, 0.07), (1.0, 0.16)], false);
-                g.shade(body, round, WHITE, &[(0.0, 0.55), (0.6, 0.14), (1.0, 0.34)], true);
-            } else {
-                // a touch of colour everywhere: Windows gives the mouse only to pixels that are not fully clear
-                g.fill(rect(0.0, 0.0, wd, h), 0.0, t.bg, 0.02);
-                if self.hover || open { g.fill(body, radius, t.hover, 1.0); g.outline(body, radius, t.line, 0.6) }
-            }
-            // Torn's site icon; a letter until it has been downloaded
-            let (tx, ty) = (PAD, (h - tile) / 2.0);
-            match a.icons.logo().filter(|_| cfg.icons) {
-                _ if !logo => {}
-                Some(b) => g.draw(b, rect(tx, ty, tile, tile), 1.0),
-                None => {
-                    g.fill(rect(tx, ty, tile, tile), if t.square { 0.0 } else { tile / 2.0 }, t.accent, 1.0);
-                    let l = g.label("T", &a.font, tile * 0.6, 700);
-                    if let Some(m) = &l { g.write(&l, tx + (tile - m.w) / 2.0, ty + (tile - m.h) / 2.0, WHITE, 1.0) }
-                }
-            }
+            // a touch of colour everywhere: Windows gives the mouse only to pixels that are not fully clear
+            if !cfg.glass { g.fill(rect(0.0, 0.0, wd, h), 0.0, t.bg, 0.02) }
+            draw_body(g, a, wd, h, self.hover || open);
+            if logo { draw_logo(g, a, PAD, h, 1.0) }
             let mut x = lead;
             if !full {
                 x += 6.0;
-                for c in cells { g.dot(x + 5.0, h / 2.0, 3.0, level_color(c.level, t.accent, cfg.colors), 1.0); x += 10.0 }
+                for c in cells { g.dot(x + 5.0, h / 2.0, 3.0, level_color(c, t.accent, cfg), 1.0); x += 10.0 }
                 return;
             }
             for (c, l) in cells.iter().zip(&laid) {
-                x += GAP;
-                let mut tx = x;
-                if let Some((n, faded)) = l.icon && let Some(b) = a.icons.status(n) { g.draw(b, rect(x, (h - 5.0 - 18.0) / 2.0, 18.0, 18.0), if faded { 0.4 } else { 1.0 }); tx += ICON }
-                let (th, ch) = (l.title.as_ref().map_or(0.0, |l| l.h), l.caption.as_ref().map_or(0.0, |l| l.h));
-                let top = (h - 5.0 - th - ch) / 2.0 + if ch > 0.0 { 0.5 } else { -1.0 };
-                g.write(&l.title, tx, top, t.text, 1.0);
-                g.write(&l.caption, tx, top + th - 1.5, t.dim, 1.0);
-                // the line under the cell: how full the bar is, how far the flight is, or the colour of the medical cooldown
-                if let Some(fill) = c.fill {
-                    let line = rect(x, h - 9.0, l.w, 2.5);
-                    g.fill(line, 1.25, t.text, 0.14);
-                    if fill > 0.0 { g.fill(rect(x, h - 9.0, (l.w * fill).max(2.5), 2.5), 1.25, level_color(c.level, t.accent, cfg.colors), 1.0) }
-                }
+                x += gap;
+                draw_cell(g, a, c, l, x, h, 1.0);
                 x += l.w;
             }
         });
+        // where each field is, for a click on it
+        let mut x = lead;
+        self.fields = cells.iter().zip(&laid).map(|(c, l)| { x += gap + l.w; (((x + gap / 2.0) * scale) as i32, c.item) }).collect();
 
         let span = (bar.rect.left, bar.rect.right);
         // a bar on its way out or in is not where the neighbour sits: the widget keeps its place along it
@@ -203,6 +241,11 @@ impl Widget {
     }
 
     pub fn scale(&self) -> f32 { self.scale }
+
+    /// The reading under the mouse at `cursor` on the screen, if it is on one.
+    pub fn field_at(&self, cursor: i32) -> Option<Item> {
+        self.fields.iter().find(|f| cursor - self.rect.left < f.0).and_then(|f| f.1)
+    }
 
     pub fn mouse_down(&mut self, cursor: i32) { self.drag = Some(Drag { cursor, left: self.rect.left, moved: false }) }
 
@@ -264,11 +307,14 @@ mod tests {
     }
 
     #[test]
-    fn colours_can_be_switched_off() {
-        let accent = Rgb(1, 2, 3);
-        assert_eq!((level_color(Level::Good, accent, true), level_color(Level::Bad, accent, true), level_color(Level::Plain, accent, true)), (GOOD, BAD, accent));
-        assert_eq!(level_color(Level::Warn, accent, false), accent);
-        assert_eq!((level_color(Level::Step(0), accent, true), level_color(Level::Step(4), accent, true), level_color(Level::Step(3), accent, false)), (STEPS[0], STEPS[4], accent));
+    fn colours_can_be_switched_off_or_the_users_own() {
+        let cfg = |lines: &[(&str, &str)]| { let mut s = crate::settings::Store::default(); for (k, v) in lines { s.put(k, v) } s.cfg() };
+        let cell = |level, own| Cell { item: None, title: String::new(), caption: String::new(), level, own, fill: None, icon: None, off: false };
+        let (accent, on, off) = (Rgb(1, 2, 3), cfg(&[("color_bad", "112233")]), cfg(&[("colors", "no")]));
+        assert_eq!((level_color(&cell(Level::Good, None), accent, &on), level_color(&cell(Level::Bad, None), accent, &on), level_color(&cell(Level::Plain, None), accent, &on)), (crate::theme::GOOD, Rgb(0x11, 0x22, 0x33), accent));
+        assert_eq!(level_color(&cell(Level::Warn, None), accent, &off), accent);
+        assert_eq!((level_color(&cell(Level::Step(0), None), accent, &on), level_color(&cell(Level::Step(4), None), accent, &on), level_color(&cell(Level::Step(3), None), accent, &off)), (STEPS[0], STEPS[4], accent));
+        assert_eq!(level_color(&cell(Level::Bad, Some(Rgb(9, 9, 9))), accent, &off), Rgb(9, 9, 9));
     }
 
     #[test]

@@ -4,7 +4,7 @@ use windows::{Win32::{Foundation::*, Graphics::{Direct2D::{Common::*, *}, Direct
 use windows_numerics::{Matrix3x2, Vector2};
 
 /// The picture of one window, kept between paints and made again only when its size changes.
-pub struct Canvas { dc: HDC, bmp: HBITMAP, old: HGDIOBJ, pub w: i32, pub h: i32 }
+pub struct Canvas { dc: HDC, bmp: HBITMAP, old: HGDIOBJ, pub w: i32, pub h: i32, #[cfg(test)] bits: *mut core::ffi::c_void }
 
 impl Canvas {
     pub fn new(w: i32, h: i32) -> Result<Canvas> {
@@ -13,7 +13,7 @@ impl Canvas {
             let info = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
             let mut bits = std::ptr::null_mut();
             match CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0) {
-                Ok(bmp) => Ok(Canvas { dc, bmp, old: SelectObject(dc, bmp.into()), w, h }),
+                Ok(bmp) => Ok(Canvas { dc, bmp, old: SelectObject(dc, bmp.into()), w, h, #[cfg(test)] bits }),
                 Err(e) => { let _ = DeleteDC(dc); Err(e) }
             }
         }
@@ -23,6 +23,23 @@ impl Canvas {
     pub fn show(&self, h: HWND, x: i32, y: i32) {
         let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
         unsafe { let _ = UpdateLayeredWindow(h, None, Some(&POINT { x, y }), Some(&SIZE { cx: self.w, cy: self.h }), Some(self.dc), Some(&POINT::default()), COLORREF(0), Some(&blend), ULW_ALPHA); }
+    }
+}
+
+impl Canvas {
+    /// Copies the picture into a window that is being painted.
+    pub fn copy_to(&self, dc: HDC) {
+        unsafe { let _ = BitBlt(dc, 0, 0, self.w, self.h, Some(self.dc), 0, 0, SRCCOPY); }
+    }
+
+    /// The picture as a .bmp file, to look at what a test drew.
+    #[cfg(test)]
+    pub fn save(&self, path: &std::path::Path) {
+        let size = (self.w * self.h * 4) as usize;
+        let mut file = vec![b'B', b'M'];
+        for v in [54 + size as u32, 0, 54, 40, self.w as u32, (-self.h) as u32, 1 | 32 << 16, 0, size as u32, 2835, 2835, 0, 0] { file.extend(v.to_le_bytes()) }
+        file.extend(unsafe { std::slice::from_raw_parts(self.bits as *const u8, size) });
+        let _ = std::fs::write(path, file);
     }
 }
 
@@ -65,6 +82,24 @@ impl Gfx {
             self.rt.Clear(Some(&D2D1_COLOR_F::default()));
             draw(self);
             let _ = self.rt.EndDraw(None, None);
+        }
+    }
+
+    /// Draws with everything moved by (x, y).
+    pub fn shift(&self, x: f32, y: f32, draw: impl FnOnce(&Gfx)) {
+        unsafe {
+            self.rt.SetTransform(&Matrix3x2 { m11: 1.0, m12: 0.0, m21: 0.0, m22: 1.0, m31: x, m32: y });
+            draw(self);
+            self.rt.SetTransform(&Matrix3x2::identity());
+        }
+    }
+
+    /// Draws only inside the rectangle.
+    pub fn clip(&self, r: D2D_RECT_F, draw: impl FnOnce(&Gfx)) {
+        unsafe {
+            self.rt.PushAxisAlignedClip(&r, D2D1_ANTIALIAS_MODE_ALIASED);
+            draw(self);
+            self.rt.PopAxisAlignedClip();
         }
     }
 
@@ -120,6 +155,18 @@ impl Gfx {
             f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP).ok()?;
             let wide: Vec<u16> = text.encode_utf16().collect();
             let layout = self.dw.CreateTextLayout(&wide, &f, 4000.0, 200.0).ok()?;
+            let mut m = DWRITE_TEXT_METRICS::default();
+            layout.GetMetrics(&mut m).ok()?;
+            Some(Label { layout, w: m.widthIncludingTrailingWhitespace.ceil(), h: m.height })
+        }
+    }
+
+    /// A text that goes on in the next line where it is wider than `width`.
+    pub fn para(&self, text: &str, font: &str, size: f32, width: f32) -> Option<Label> {
+        unsafe {
+            let f = self.dw.CreateTextFormat(&HSTRING::from(font), None, DWRITE_FONT_WEIGHT(400), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("")).ok()?;
+            let wide: Vec<u16> = text.encode_utf16().collect();
+            let layout = self.dw.CreateTextLayout(&wide, &f, width, 400.0).ok()?;
             let mut m = DWRITE_TEXT_METRICS::default();
             layout.GetMetrics(&mut m).ok()?;
             Some(Label { layout, w: m.widthIncludingTrailingWhitespace.ceil(), h: m.height })
@@ -183,10 +230,15 @@ impl Gfx {
     }
 }
 
-/// The monitor a window is on: its whole rectangle.
-pub fn screen_of(h: HWND) -> RECT {
+fn monitor_of(h: HWND) -> MONITORINFO {
     let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
     unsafe { let _ = GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut mi); }
-    mi.rcMonitor
+    mi
 }
+
+/// The monitor a window is on: its whole rectangle.
+pub fn screen_of(h: HWND) -> RECT { monitor_of(h).rcMonitor }
+
+/// The part of that monitor windows may use.
+pub fn room_of(h: HWND) -> RECT { monitor_of(h).rcWork }
 

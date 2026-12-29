@@ -46,4 +46,4 @@ New-Item -ItemType Directory -Force $dest | Out-Null
 Copy-Item $ready $exe -Force                                    # settings.ini and the icons folder stay as they are
 Copy-Item (Join-Path $PSScriptRoot 'torn-bar.txt') "$mods\torn-bar.txt" -Force
 Start-Process $exe
-Write-Host 'Torn Bar is installed and running. Right-click it on the taskbar to set your API key.'
+Write-Host 'Torn Bar is installed and running. Click it on the taskbar to set your API key.'

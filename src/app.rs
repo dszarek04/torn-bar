@@ -1,5 +1,5 @@
 //! Ties it together: the windows, the once-a-second tick, asking Torn, and what each menu row does.
-use crate::{bars, update, gfx::Gfx, icons::{self, Icons}, menu::{Cmd, Menu}, settings::{self, Cfg, ITEMS, Monitors, Place, REFRESH, Store}, theme::{self, Theme}, torn::{self, Status}, view::{self, Cell, Level}, widget::{Glance, Up, Widget}};
+use crate::{bars, update, customize::{self, Act, Custom, Out, Run}, gfx::Gfx, icons::{self, Icons}, menu::{Cmd, Menu}, settings::{self, Cfg, ITEMS, Monitors, Place, Store}, theme::{self, Theme}, torn::{self, Status}, view::{self, Cell, Level}, widget::{Glance, Up, Widget}};
 use std::{sync::{Mutex, atomic::{AtomicIsize, Ordering::Relaxed}}, cell::RefCell, time::{Duration, Instant}};
 use windows::{Win32::{Foundation::*, System::{DataExchange::*, LibraryLoader::GetModuleHandleW, Memory::*, Threading::*}, UI::{Controls::WM_MOUSELEAVE, Input::KeyboardAndMouse::*, Shell::ShellExecuteW, WindowsAndMessaging::*}}, core::*};
 
@@ -12,12 +12,12 @@ const HELP: &str = "https://github.com/dszarek04/torn-bar#readme";
 
 pub struct App {
     pub gfx: Gfx, pub cfg: Cfg, pub theme: Theme, pub font: String, pub icon_font: String, pub icons: Icons,
-    /// what the last menu action answered, shown at the top of the menu
+    /// what the last action in the Customize window answered, shown there
     pub said: String,
     store: Store, main: HWND, status: Option<(Status, Instant)>, problem: Option<String>, asking: bool, asked: Option<Instant>,
 }
 
-struct All { app: App, widgets: Vec<Widget>, menu: Menu, quick: u8 }
+struct All { app: App, widgets: Vec<Widget>, menu: Menu, custom: Option<Custom>, quick: u8 }
 
 thread_local!(static ALL: RefCell<Option<All>> = const { RefCell::new(None) });
 static MAIN: AtomicIsize = AtomicIsize::new(0);
@@ -28,7 +28,7 @@ fn tell(msg: u32) { unsafe { let _ = PostMessageW(Some(HWND(MAIN.load(Relaxed) a
 fn open(target: &str) { unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(target), None, None, SW_SHOWNORMAL); } }
 
 /// The text on the clipboard, if it holds one.
-fn clipboard() -> Option<String> {
+pub fn clipboard() -> Option<String> {
     unsafe {
         OpenClipboard(None).ok()?;
         let text = GetClipboardData(13 /* CF_UNICODETEXT */).ok().and_then(|h| {
@@ -46,6 +46,9 @@ fn clipboard() -> Option<String> {
 }
 
 impl App {
+    /// A value as it stands in settings.ini; empty when it is not there.
+    pub fn raw(&self, key: &str) -> String { self.store.get(key).unwrap_or("").to_string() }
+
     pub fn place(&self, bar: usize) -> Option<Place> { self.store.get(&settings::place_key(bar)).and_then(settings::parse_place) }
 
     /// Whether the settings want a widget on this bar.
@@ -60,19 +63,21 @@ impl App {
 
     /// What the widgets show right now.
     fn cells(&self) -> Vec<Cell> {
-        if !torn::valid_key(&self.cfg.key) { return view::notice("Set API key", "Right-click", Level::Warn) }
+        if !torn::valid_key(&self.cfg.key) { return view::notice("Set API key", "Click here", Level::Warn) }
         let fresh = self.status.as_ref().filter(|s| s.1.elapsed() < Duration::from_secs(300));
         match (&self.problem, fresh) {
             // no connection for a moment: the last answer still counts down
-            (Some(p), Some((s, at))) if p == "Offline" => view::cells(s, &self.cfg, at.elapsed().as_secs() as i64),
+            (Some(p), Some((s, at))) if p == "Offline" => view::cells(s, &self.cfg, at.elapsed().as_secs() as i64, false),
             (Some(p), _) => view::notice(p, "Torn", Level::Bad),
-            (None, Some((s, at))) => view::cells(s, &self.cfg, at.elapsed().as_secs() as i64),
+            (None, Some((s, at))) => view::cells(s, &self.cfg, at.elapsed().as_secs() as i64, false),
             (None, None) => view::notice("Loading…", "Torn", Level::Plain),
         }
     }
 
     /// Asks Torn when the last answer is old enough, on a worker thread.
     fn ask(&mut self, now: bool) {
+        // a question without an answer after a minute is over: its worker is gone
+        if self.asking && self.asked.is_some_and(|a| a.elapsed() > Duration::from_secs(60)) { self.asking = false }
         if self.asking || !torn::valid_key(&self.cfg.key) { return }
         let wait = if self.problem.is_some() { self.cfg.refresh.min(20) } else { self.cfg.refresh };
         if !now && self.asked.is_some_and(|a| a.elapsed() < Duration::from_secs(wait)) { return }
@@ -84,13 +89,15 @@ impl App {
         });
     }
 
+    /// Takes the answer a worker left, if there is one. The worker also says so with a message, but a message that
+    /// arrives while a click is being handled (opening the browser takes a moment) is lost: the tick looks too.
     fn answer(&mut self) {
-        self.asking = false;
         match ANSWER.lock().unwrap().take() {
             Some(Ok(s)) => (self.status, self.problem) = (Some((s, Instant::now())), None),
             Some(Err(e)) => self.problem = Some(e),
-            None => {}
+            None => return,
         }
+        self.asking = false;
     }
 
     fn set(&mut self, key: &str, value: Option<&str>) {
@@ -98,41 +105,46 @@ impl App {
         self.cfg = self.store.cfg();
     }
 
-    fn flip(&mut self, key: &str, now: bool) { self.set(key, Some(if now { "no" } else { "yes" })) }
-
-    fn act(&mut self, cmd: Cmd, bar: usize) {
-        self.said.clear();
+    /// What a row of the menu does. Customize opens a window, which is not done here.
+    fn act(&mut self, cmd: Cmd) {
         match cmd {
             Cmd::Open => open(&self.cfg.click_url),
             Cmd::Refresh => self.ask(true),
-            Cmd::MakeKey => open(torn::KEY_PAGE),
-            Cmd::PasteKey => match clipboard().map(|t| t.trim().to_string()).filter(|t| torn::valid_key(t)) {
+            Cmd::Help => open(HELP),
+            Cmd::Quit => unsafe { PostQuitMessage(0) },
+            Cmd::Customize => {}
+        }
+    }
+
+    /// What a click or a key in the Customize window asks for.
+    fn custom(&mut self, act: Act) {
+        self.said.clear();
+        match act {
+            Act::Set(key, value) => self.set(&key, value.as_deref()),
+            Act::Run(Run::MakeKey) => open(torn::KEY_PAGE),
+            Act::Run(Run::PasteKey) => match clipboard().map(|t| t.trim().to_string()).filter(|t| torn::valid_key(t)) {
                 Some(key) => {
                     self.set("api_key", Some(&key));
+                    // a new key may read what the old one could not
+                    torn::NARROW.store(false, Relaxed);
                     (self.status, self.problem, self.said) = (None, None, "Key saved".into());
                     self.ask(true);
                 }
                 None => self.said = "The clipboard holds no 16-character key".into(),
             },
-            Cmd::ForgetKey => { self.set("api_key", None); (self.status, self.problem, self.said) = (None, None, "Key removed from this PC".into()) }
-            Cmd::Glass => self.set("style", Some(if self.cfg.glass { "bar" } else { "glass" })),
-            Cmd::Compact => self.flip("compact", self.cfg.compact),
-            Cmd::Show(i) => self.flip(&format!("show_{}", ITEMS[i].1), self.cfg.show[i]),
-            Cmd::Colors => self.flip("colors", self.cfg.colors),
-            Cmd::Captions => self.flip("captions", self.cfg.captions),
-            Cmd::Icons => self.flip("icons", self.cfg.icons),
-            Cmd::Logo => self.flip("logo", self.cfg.logo),
-            Cmd::Update => self.flip("update", self.cfg.update),
-            Cmd::FullRed => self.set("full", Some(if self.cfg.full_is_red { "green" } else { "red" })),
-            Cmd::Every => {
-                let next = REFRESH[(REFRESH.iter().position(|r| *r >= self.cfg.refresh).unwrap_or(0) + 1) % REFRESH.len()];
-                self.set("refresh", Some(&next.to_string()));
+            Act::Run(Run::ForgetKey) => { self.set("api_key", None); (self.status, self.problem, self.said) = (None, None, "Key removed from this PC".into()) }
+            Act::Run(Run::Middle) => for bar in 0..4 { self.set(&settings::place_key(bar), None) },
+            Act::Run(Run::Help) => open(HELP),
+            // everything but the key
+            Act::Run(Run::Restore) => { self.store.clear(|k| k == "api_key"); self.cfg = self.store.cfg() }
+            Act::Run(Run::RestoreField(i)) => {
+                let name = ITEMS[i].1;
+                self.store.clear(|k| !(k.ends_with(&format!("_{name}")) || k == format!("{name}_max")));
+                self.cfg = self.store.cfg();
             }
-            Cmd::Monitors => self.set("monitors", Some(match self.cfg.monitors { Monitors::All => "main", Monitors::Main => "others", Monitors::Others => "all" })),
-            Cmd::Follow => self.flip("follow", self.cfg.follow),
-            Cmd::ResetPlace => self.set(&settings::place_key(bar), None),
-            Cmd::Help => open(HELP),
-            Cmd::Quit => unsafe { PostQuitMessage(0) },
+            Act::Run(Run::Left(i)) => self.set("order", Some(&settings::order_text(&customize::moved(&self.cfg.order, i, -1)))),
+            Act::Run(Run::Right(i)) => self.set("order", Some(&settings::order_text(&customize::moved(&self.cfg.order, i, 1)))),
+            Act::Run(Run::Widget) => {}
         }
     }
 }
@@ -158,6 +170,15 @@ fn paint(all: &mut All) {
     let owner = all.menu.owner;
     for w in &mut all.widgets { w.update(&all.app, &cells, owner == Some(w.bar)) }
     all.menu.draw(&all.app);
+    if let Some(c) = &all.custom { c.stale() }
+}
+
+/// Opens the Customize window near the widget on bar `bar`, or brings it to the front.
+fn customize(all: &mut All, bar: usize) {
+    match &all.custom {
+        Some(c) => c.front(),
+        None => all.custom = Custom::open(&all.app, bar, all.widgets.get(bar).map_or(all.menu.hwnd, |w| w.hwnd)),
+    }
 }
 
 fn tick(all: &mut All) {
@@ -169,6 +190,7 @@ fn tick(all: &mut All) {
         let Ok(h) = window(w!("TornBar"), w!("Torn Bar"), false) else { break };
         all.widgets.push(Widget::new(all.widgets.len(), h));
     }
+    a.answer();
     a.ask(false);
     paint(all);
 }
@@ -216,13 +238,13 @@ fn handle(all: &mut All, h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LR
                 match w.mouse_up() {
                     // a widget put somewhere by hand stays there: it no longer follows its neighbour
                     Up::Dropped(place) => { all.app.set(&settings::place_key(i), Some(&settings::place_text(place))); if all.app.cfg.follow { all.app.set("follow", Some("no")) } }
-                    Up::Click if torn::valid_key(&all.app.cfg.key) => open(&all.app.cfg.click_url),
-                    Up::Click => { let (r, s, top) = (w.rect, w.scale(), bars::get(i).is_some_and(|b| b.top)); all.menu.open(&all.app, i, r, s, top) }
+                    // a click on a field opens that field's page
+                    Up::Click if torn::valid_key(&all.app.cfg.key) => open(all.app.cfg.url(w.field_at(cursor_x()))),
+                    Up::Click => customize(all, i),
                     Up::Nothing => {}
                 }
             }
             WM_RBUTTONUP => {
-                all.app.said.clear();
                 let (r, s, top) = (w.rect, w.scale(), bars::get(i).is_some_and(|b| b.top));
                 all.menu.open(&all.app, i, r, s, top);
             }
@@ -230,6 +252,15 @@ fn handle(all: &mut All, h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LR
             _ => return None,
         }
         paint(all);
+        return ok;
+    }
+    if let Some(c) = all.custom.as_mut().filter(|c| c.hwnd == h) {
+        match c.message(&all.app, msg, wp, lp) {
+            Out::Pass => return None,
+            Out::Done => {}
+            Out::Act(act) => { all.app.custom(act); paint(all) }
+            Out::Close => { all.custom = None; unsafe { let _ = DestroyWindow(h); } }
+        }
         return ok;
     }
     if h != all.menu.hwnd { return None }
@@ -243,8 +274,9 @@ fn handle(all: &mut All, h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LR
         _ => return None,
     };
     if let (Some(cmd), Some(owner)) = (picked, all.menu.owner) {
-        all.app.act(cmd, owner);
-        if !cmd.stays() { all.menu.close() }
+        all.menu.close();
+        all.app.act(cmd);
+        if cmd == Cmd::Customize { customize(all, owner) }
         paint(all);
     }
     ok
@@ -254,6 +286,7 @@ pub fn run(look_for_update: bool) -> Result<()> {
     unsafe {
         let class = w!("TornBar");
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: GetModuleHandleW(None)?.into(), lpszClassName: class, hCursor: LoadCursorW(None, IDC_ARROW)?, ..Default::default() });
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: GetModuleHandleW(None)?.into(), lpszClassName: customize::CLASS, hCursor: LoadCursorW(None, IDC_ARROW)?, ..Default::default() });
         let close = CreateEventW(None, false, false, w!("TornBar.close"))?; // first of all, so that no "close" gets lost
         let main = CreateWindowExW(WINDOW_EX_STYLE(0), class, w!("Torn Bar main"), WINDOW_STYLE(0), 0, 0, 0, 0, Some(HWND_MESSAGE), None, None, None)?;
         MAIN.store(main.0 as isize, Relaxed);
@@ -262,7 +295,7 @@ pub fn run(look_for_update: bool) -> Result<()> {
         let icon_font = gfx.font(&["Segoe Fluent Icons".into(), "Segoe MDL2 Assets".into()]);
         let mut app = App { cfg: store.cfg(), theme: Theme::default(), font: String::new(), icon_font, icons: Icons::load(&gfx), said: String::new(), gfx, store, main, status: None, problem: None, asking: false, asked: None };
         app.look();
-        let mut all = All { app, widgets: vec![], menu: Menu::new(window(class, w!("Torn Bar menu"), true)?), quick: 0 };
+        let mut all = All { app, widgets: vec![], menu: Menu::new(window(class, w!("Torn Bar menu"), true)?), custom: None, quick: 0 };
         tick(&mut all);
         ALL.set(Some(all));
         // Torn's pictures, the first time
@@ -289,4 +322,33 @@ pub fn run(look_for_update: bool) -> Result<()> {
 fn finish() -> ! {
     drop(ALL.with(|c| c.borrow_mut().take()));
     std::process::exit(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::customize::Sel;
+
+    /// Draws the Customize window into .bmp files, to look at it without a bar: `cargo test shots -- --ignored`.
+    /// SHOTS names the folder for them, ICONS a folder with Torn's pictures, LINES settings as `a=b;c=d`.
+    #[test]
+    #[ignore]
+    fn shots() {
+        unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED); }
+        let gfx = Gfx::new().unwrap();
+        let mut store = Store::default();
+        store.put("api_key", "AbCd1234EfGh5678");
+        for line in std::env::var("LINES").unwrap_or_default().split(';') { if let Some((k, v)) = line.split_once('=') { store.put(k, v) } }
+        let icons = std::env::var("ICONS").map_or_else(|_| Icons::default(), |f| Icons::load_from(&gfx, std::path::Path::new(&f)));
+        let icon_font = gfx.font(&["Segoe Fluent Icons".into(), "Segoe MDL2 Assets".into()]);
+        let mut app = App { cfg: store.cfg(), theme: Theme::default(), font: String::new(), icon_font, icons, said: String::new(), gfx, store, main: HWND::default(), status: None, problem: None, asking: false, asked: None };
+        app.look();
+        let dir = std::path::PathBuf::from(std::env::var("SHOTS").unwrap_or_else(|_| ".".into()));
+        let mut c = Custom::new(&app, HWND::default(), 1.0, 48.0);
+        c.shot(&app, Sel::Widget, None, &dir.join("widget.bmp"));
+        c.shot(&app, Sel::Field(0), None, &dir.join("energy.bmp"));
+        c.shot(&app, Sel::Field(0), Some((3, 1)), &dir.join("list.bmp"));
+        c.shot(&app, Sel::Field(5), None, &dir.join("booster.bmp"));
+        c.shot(&app, Sel::Field(8), None, &dir.join("hospital.bmp"));
+    }
 }

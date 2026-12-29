@@ -1,55 +1,27 @@
-//! The right-click menu: every setting, drawn in the bar's own colours.
-use crate::{app::App, gfx::{Canvas, rect, screen_of}, settings::{Cfg, ITEMS, Monitors}, torn::valid_key};
+//! The right-click menu: the few things done at once. Every setting is in the Customize window.
+use crate::{app::App, gfx::{Canvas, rect, screen_of}, settings::Cfg, torn::valid_key};
 use windows::Win32::{Foundation::*, UI::WindowsAndMessaging::*};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Cmd { Open, Refresh, PasteKey, MakeKey, ForgetKey, Glass, Compact, Show(usize), Colors, FullRed, Captions, Icons, Logo, Every, Monitors, Follow, ResetPlace, Update, Help, Quit }
+pub enum Cmd { Open, Refresh, Customize, Help, Quit }
 
-impl Cmd {
-    /// Switches keep the menu open, so several can be changed in one go.
-    pub fn stays(self) -> bool { !matches!(self, Cmd::Open | Cmd::Refresh | Cmd::MakeKey | Cmd::ResetPlace | Cmd::Help | Cmd::Quit) }
-}
-
-/// A row: a command with an optional tick and value, a note (no command), or a separator (no text).
+/// A row: a command, a note (no command), or a separator (no text).
 #[derive(Clone, PartialEq, Debug)]
-pub struct Row { pub text: String, pub value: String, pub tick: Option<bool>, pub cmd: Option<Cmd> }
+pub struct Row { pub text: String, pub cmd: Option<Cmd> }
 
-fn item(text: &str, cmd: Cmd) -> Row { Row { text: text.into(), value: String::new(), tick: None, cmd: Some(cmd) } }
-fn tick(text: &str, on: bool, cmd: Cmd) -> Row { Row { tick: Some(on), ..item(text, cmd) } }
-fn pick(text: &str, value: &str, cmd: Cmd) -> Row { Row { value: value.into(), ..item(text, cmd) } }
-fn sep() -> Row { Row { text: String::new(), value: String::new(), tick: None, cmd: None } }
-fn note(text: &str) -> Row { Row { text: text.into(), value: String::new(), tick: None, cmd: None } }
+fn item(text: &str, cmd: Cmd) -> Row { Row { text: text.into(), cmd: Some(cmd) } }
+fn sep() -> Row { Row { text: String::new(), cmd: None } }
+fn note(text: &str) -> Row { Row { text: text.into(), cmd: None } }
 
-/// The menu for these settings. `said`: what the last action answered (a pasted key that was no key, say).
-pub fn rows(cfg: &Cfg, said: &str, dragged: bool) -> Vec<Row> {
-    let has_key = valid_key(&cfg.key);
+/// The menu for these settings.
+pub fn rows(cfg: &Cfg) -> Vec<Row> {
     let mut r = vec![];
-    if !said.is_empty() { r.extend([note(said), sep()]) }
-    if has_key { r.extend([item("Open Torn", Cmd::Open), item("Refresh now", Cmd::Refresh), sep()]) }
-    r.push(note(if has_key { "API key: saved" } else { "API key: not set" }));
-    r.push(item("Generate a key on torn.com…", Cmd::MakeKey));
-    r.push(item("Paste key from clipboard", Cmd::PasteKey));
-    if has_key { r.push(item("Forget key", Cmd::ForgetKey)) }
-    r.push(sep());
-    r.push(note("Show"));
-    r.extend(ITEMS.iter().enumerate().map(|(i, it)| tick(it.2, cfg.show[i], Cmd::Show(i))));
-    r.push(sep());
-    r.push(pick("Style", if cfg.glass { "Glass" } else { "Match the bar" }, Cmd::Glass));
-    r.push(tick("Compact (opens under the mouse)", cfg.compact, Cmd::Compact));
-    r.push(tick("Captions", cfg.captions, Cmd::Captions));
-    r.push(tick("Torn's icons", cfg.icons, Cmd::Icons));
-    r.push(tick("Torn's logo", cfg.logo, Cmd::Logo));
-    r.push(tick("Green, yellow and red", cfg.colors, Cmd::Colors));
-    r.push(pick("Full energy and nerve", if cfg.full_is_red { "Red" } else { "Green" }, Cmd::FullRed));
-    r.push(pick("Refresh every", &format!("{} s", cfg.refresh), Cmd::Every));
-    r.push(pick("Show on", match cfg.monitors { Monitors::All => "All monitors", Monitors::Main => "Main monitor", Monitors::Others => "Other monitors" }, Cmd::Monitors));
-    r.push(tick("Sit next to View Bar Spotify", cfg.follow, Cmd::Follow));
-    if dragged && !cfg.follow { r.push(item("Back to the middle of the bar", Cmd::ResetPlace)) }
-    r.extend([sep(), note(concat!("Torn Bar ", env!("CARGO_PKG_VERSION"))), tick("Update automatically", cfg.update, Cmd::Update), item("Help and source code", Cmd::Help), item("Close the widget", Cmd::Quit)]);
+    if valid_key(&cfg.key) { r.extend([item("Open Torn", Cmd::Open), item("Refresh now", Cmd::Refresh), sep()]) } else { r.push(note("API key: not set")) }
+    r.extend([item("Customize\u{2026}", Cmd::Customize), sep(), note(concat!("Torn Bar ", env!("CARGO_PKG_VERSION"))), item("Help and source code", Cmd::Help), item("Close the widget", Cmd::Quit)]);
     r
 }
 
-const WIDE: f32 = 264.0;
+const WIDE: f32 = 220.0;
 const EDGE: f32 = 6.0;
 
 fn height(r: &Row) -> f32 {
@@ -106,8 +78,8 @@ impl Menu {
     }
 
     pub fn draw(&mut self, a: &App) {
-        let Some(owner) = self.owner else { return };
-        self.rows = rows(&a.cfg, &a.said, a.place(owner).is_some());
+        if self.owner.is_none() { return }
+        self.rows = rows(&a.cfg);
         if self.hot.is_some_and(|h| h >= self.rows.len() || self.rows[h].cmd.is_none()) { self.hot = None }
         let tall: f32 = self.rows.iter().map(height).sum::<f32>() + 2.0 * EDGE;
         let (w, h) = ((WIDE * self.scale).ceil() as i32, (tall * self.scale).ceil() as i32);
@@ -128,14 +100,8 @@ impl Menu {
                     if let Some(m) = &l { g.write(&l, EDGE + 10.0, y + (h - m.h) / 2.0, t.dim, 1.0) }
                 } else {
                     if self.hot == Some(i) { g.fill(rect(EDGE, y, WIDE - 2.0 * EDGE, h), if t.square { 0.0 } else { 6.0 }, t.hover, 1.0) }
-                    if r.tick == Some(true) {
-                        let l = g.label("\u{E73E}", &a.icon_font, 11.0, 400);
-                        if let Some(m) = &l { g.write(&l, EDGE + 10.0, y + (h - m.h) / 2.0, t.accent, 1.0) }
-                    }
                     let l = g.label(&r.text, &a.font, 12.5, 400);
-                    if let Some(m) = &l { g.write(&l, EDGE + if r.tick.is_some() { 30.0 } else { 10.0 }, y + (h - m.h) / 2.0, t.text, 1.0) }
-                    let v = g.label(&r.value, &a.font, 12.0, 400);
-                    if let Some(m) = &v { g.write(&v, WIDE - EDGE - 10.0 - m.w, y + (h - m.h) / 2.0, t.dim, 1.0) }
+                    if let Some(m) = &l { g.write(&l, EDGE + 10.0, y + (h - m.h) / 2.0, t.text, 1.0) }
                 }
                 y += h;
             }
@@ -166,28 +132,17 @@ mod tests {
     }
 
     #[test]
-    fn without_a_key_the_menu_leads_to_one() {
-        let r = rows(&cfg(&[]), "", false);
+    fn without_a_key_the_menu_leads_to_the_window() {
+        let r = rows(&cfg(&[]));
         let cmds: Vec<Cmd> = r.iter().filter_map(|r| r.cmd).collect();
-        assert!(cmds.contains(&Cmd::MakeKey) && cmds.contains(&Cmd::PasteKey));
-        assert!(!cmds.contains(&Cmd::Open) && !cmds.contains(&Cmd::ForgetKey) && !cmds.contains(&Cmd::ResetPlace));
+        assert_eq!(cmds, [Cmd::Customize, Cmd::Help, Cmd::Quit]);
         assert_eq!(r[0].text, "API key: not set");
     }
 
     #[test]
-    fn with_a_key_and_the_settings_as_they_are() {
-        let r = rows(&cfg(&[("api_key", "AbCd1234EfGh5678"), ("style", "glass"), ("show_happy", "yes"), ("refresh", "60")]), "Key saved", true);
-        assert_eq!((r[0].text.as_str(), r[2].cmd), ("Key saved", Some(Cmd::Open)));
-        let find = |c: Cmd| r.iter().find(|r| r.cmd == Some(c)).unwrap();
-        assert_eq!((find(Cmd::Glass).value.as_str(), find(Cmd::Every).value.as_str()), ("Glass", "60 s"));
-        assert_eq!((find(Cmd::Show(2)).text.as_str(), find(Cmd::Show(2)).tick, find(Cmd::Show(3)).tick), ("Happy", Some(true), Some(false)));
-        assert!(r.iter().any(|r| r.cmd == Some(Cmd::ForgetKey)) && r.iter().any(|r| r.cmd == Some(Cmd::ResetPlace)));
-        assert_eq!((find(Cmd::Logo).tick, find(Cmd::Update).tick), (Some(true), Some(true)));
-    }
-
-    #[test]
-    fn switches_keep_the_menu_open() {
-        assert!(Cmd::Compact.stays() && Cmd::Show(0).stays() && Cmd::PasteKey.stays());
-        assert!(!Cmd::Quit.stays() && !Cmd::Open.stays() && !Cmd::MakeKey.stays());
+    fn with_a_key_torn_comes_first() {
+        let r = rows(&cfg(&[("api_key", "AbCd1234EfGh5678")]));
+        let cmds: Vec<Cmd> = r.iter().filter_map(|r| r.cmd).collect();
+        assert_eq!(cmds, [Cmd::Open, Cmd::Refresh, Cmd::Customize, Cmd::Help, Cmd::Quit]);
     }
 }
